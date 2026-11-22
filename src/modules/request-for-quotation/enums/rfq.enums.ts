@@ -1,53 +1,112 @@
-// Lifecycle of a Request for Quotation.
+// Lifecycle of one RFQ REVISION (the RFQ number is shared by all its revisions).
 //
-//   DRAFT        written by the company buyer; every buyer tab can change
-//   ISSUED       sent to the vendor (emailed); the vendor fills its parts
-//   ACKNOWLEDGED the vendor confirmed participation (RFQ Acknowledgement Form); it can now respond
-//   DECLINED     the vendor will not participate / not quote
-//   QUOTED       the vendor submitted its response ("Response Submitted"); it can still revise it
+//   DRAFT       written by the company buyer; every buyer tab can change
+//   ISSUED      sent to every selected vendor (each emailed separately); vendors acknowledge and respond
 //   COMPLETED / APPROVED   closed by the buyer — nothing changes any more
-//   CANCELLED    withdrawn by the buyer; its quantities return to the requisitions
+//   CANCELLED   withdrawn by the buyer; its quantities return to the requisitions
+//   SUPERSEDED  a newer revision of the same RFQ has been issued: read-only history
+//
+// Each vendor's progress is on its rfq_vendors row (RfqVendorStatus). ACKNOWLEDGED,
+// DECLINED and QUOTED are kept only for RFQs saved before multi-vendor RFQs; the
+// start-up migration moves them to the vendor row.
 export enum RfqStatus {
   DRAFT        = 'DRAFT',
   ISSUED       = 'ISSUED',
+  /** @deprecated legacy single-vendor status — see RfqVendorStatus. */
   ACKNOWLEDGED = 'ACKNOWLEDGED',
+  /** @deprecated legacy single-vendor status — see RfqVendorStatus. */
   DECLINED     = 'DECLINED',
+  /** @deprecated legacy single-vendor status — see RfqVendorStatus. */
   QUOTED       = 'QUOTED',
   COMPLETED    = 'COMPLETED',
   APPROVED     = 'APPROVED',
   CANCELLED    = 'CANCELLED',
+  SUPERSEDED   = 'SUPERSEDED',
 }
 
-/** While the vendor's response (prices, checklist, compliance answers, deviations, documents) can change: once acknowledged. */
-export const RFQ_VENDOR_EDITABLE_STATUSES: readonly RfqStatus[] = [
-  RfqStatus.ACKNOWLEDGED, RfqStatus.QUOTED,
+/** One vendor's progress on one RFQ revision. */
+export enum RfqVendorStatus {
+  /** Selected on a draft; not sent yet. */
+  INVITED      = 'INVITED',
+  /** The revision was issued and emailed to the vendor. */
+  ISSUED       = 'ISSUED',
+  /** The vendor will participate and quote (RFQ Acknowledgement Form): it can respond. */
+  ACKNOWLEDGED = 'ACKNOWLEDGED',
+  /** The vendor will not participate / not quote. */
+  DECLINED     = 'DECLINED',
+  /** The vendor submitted its response; it can still revise it while the revision is open. */
+  RESPONDED    = 'RESPONDED',
+}
+
+/** Delivery of the RFQ email to one vendor. */
+export enum RfqEmailStatus {
+  NOT_SENT = 'NOT_SENT',
+  PENDING  = 'PENDING',
+  SENT     = 'SENT',
+  FAILED   = 'FAILED',
+}
+
+/** Whether the vendor quotes a line (partial bidding). */
+export enum RfqBidStatus {
+  BID        = 'BID',
+  NOT_TO_BID = 'NOT_TO_BID',
+}
+
+export enum RfqDeviationCategory {
+  TECHNICAL  = 'TECHNICAL',
+  COMMERCIAL = 'COMMERCIAL',
+}
+
+/** While a vendor can change its response: once acknowledged (until the revision closes or is superseded). */
+export const RFQ_VENDOR_RESPONSE_STATUSES: readonly RfqVendorStatus[] = [
+  RfqVendorStatus.ACKNOWLEDGED, RfqVendorStatus.RESPONDED,
 ];
 
-/** While the buyer can still change the compliance requirements: until the RFQ is completed or approved. */
-export const RFQ_COMPLIANCE_EDITABLE_STATUSES: readonly RfqStatus[] = [
-  RfqStatus.DRAFT, RfqStatus.ISSUED, ...RFQ_VENDOR_EDITABLE_STATUSES,
-];
+/** While the buyer can still change the compliance requirements: until the revision is completed or approved. */
+export const RFQ_COMPLIANCE_EDITABLE_STATUSES: readonly RfqStatus[] = [RfqStatus.DRAFT, RfqStatus.ISSUED];
 
-/** Statuses the buyer can move an RFQ to by hand, from each status. */
+/** Statuses the buyer can move the LATEST revision to by hand, from each status. */
 export const RFQ_STATUS_TRANSITIONS: Record<RfqStatus, RfqStatus[]> = {
   [RfqStatus.DRAFT]: [RfqStatus.CANCELLED],
-  [RfqStatus.ISSUED]: [RfqStatus.CANCELLED],
+  [RfqStatus.ISSUED]: [RfqStatus.COMPLETED, RfqStatus.APPROVED, RfqStatus.CANCELLED],
   [RfqStatus.ACKNOWLEDGED]: [RfqStatus.CANCELLED],
   [RfqStatus.DECLINED]: [RfqStatus.CANCELLED],
   [RfqStatus.QUOTED]: [RfqStatus.COMPLETED, RfqStatus.APPROVED, RfqStatus.CANCELLED],
   [RfqStatus.COMPLETED]: [RfqStatus.APPROVED],
   [RfqStatus.APPROVED]: [],
   [RfqStatus.CANCELLED]: [],
+  [RfqStatus.SUPERSEDED]: [],
 };
 
 /** An RFQ whose quantities no longer count against its requisitions. */
-export const RFQ_RELEASED_STATUSES: readonly RfqStatus[] = [RfqStatus.CANCELLED];
+export const RFQ_RELEASED_STATUSES: readonly RfqStatus[] = [RfqStatus.CANCELLED, RfqStatus.SUPERSEDED];
+/**
+ * Statuses in which a revision RESERVES its quantities against the material
+ * requisition lines (an issued RFQ). A draft reserves nothing; a cancelled or
+ * superseded revision has released its reservation. Only one revision of an
+ * RFQ is ever in one of these statuses (issuing supersedes the older one), and
+ * the quantity is reserved once however many vendors the revision goes to.
+ */
+export const RFQ_RESERVING_STATUSES: readonly RfqStatus[] = [
+  RfqStatus.ISSUED, RfqStatus.ACKNOWLEDGED, RfqStatus.QUOTED, RfqStatus.COMPLETED, RfqStatus.APPROVED,
+];
 
-/** What the Non Disclosure Agreement covers (further detail in the Bid Submission Document). */
+/** RFQ numbers: letters / digits first, then letters, digits, spaces, - _ / . (max 50). */
+export const RFQ_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 \-_/.]{0,49}$/;
+
+/** Where a price-schedule line came from (also the RFQ's material source, chosen on the RFQ Letter). */
+export enum RfqItemSource {
+  MATERIAL_REQUISITION = 'MATERIAL_REQUISITION',
+  MATERIAL_MASTER      = 'MATERIAL_MASTER',
+}
+
+
+/** Type of Bid: what the vendor bids (shown as "Type of Bid"; stored in rfqs.ndaScope). */
 export enum RfqNdaScope {
   TECHNICAL                = 'TECHNICAL',
   COMMERCIAL               = 'COMMERCIAL',
   TECHNICAL_AND_COMMERCIAL = 'TECHNICAL_AND_COMMERCIAL',
+  BUDGETARY = 'BUDGETARY',
 }
 
 /** Where in the RFQ package a document belongs. */
@@ -64,7 +123,7 @@ export enum RfqDocumentSection {
   ACKNOWLEDGEMENT           = 'ACKNOWLEDGEMENT',
 }
 
-/** Sections the company buyer manages; VENDOR_QUALIFICATION is the vendor's. */
+/** Sections the company buyer manages (no rfqVendorId). */
 export const BUYER_DOCUMENT_SECTIONS: readonly RfqDocumentSection[] = [
   RfqDocumentSection.TERMS_AND_CONDITIONS,
   RfqDocumentSection.NON_DISCLOSURE_AGREEMENT,
@@ -72,9 +131,16 @@ export const BUYER_DOCUMENT_SECTIONS: readonly RfqDocumentSection[] = [
   RfqDocumentSection.SCOPE_ASSOCIATED,
   RfqDocumentSection.TECHNICAL_SPECIFICATION,
   RfqDocumentSection.DRAWING_DATASHEET,
-  // The buyer may attach qualification documents to a draft; the vendor adds its own once issued.
-  RfqDocumentSection.VENDOR_QUALIFICATION,
 ];
+
+/** Sections a vendor manages on its own response (rfqVendorId set). */
+export const VENDOR_DOCUMENT_SECTIONS: readonly RfqDocumentSection[] = [
+  RfqDocumentSection.VENDOR_QUALIFICATION,
+  RfqDocumentSection.ACKNOWLEDGEMENT,
+];
+
+/** Vendors on one RFQ revision (a sensible cap for one email batch). */
+export const RFQ_MAX_VENDORS = 50;
 
 export enum RfqChecklistSection {
   TECHNICAL  = 'TECHNICAL',

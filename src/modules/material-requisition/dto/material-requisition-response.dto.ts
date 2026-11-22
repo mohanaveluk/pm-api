@@ -56,6 +56,10 @@ export class RequisitionItemResponseDto {
   @ApiPropertyOptional() uom: string | null;
   @ApiProperty() requestedQty: number;
   @ApiProperty({ description: 'Not tracked yet — always 0' }) stockOnHand: number;
+  @ApiProperty({ description: 'Reserved by issued RFQs (drafts reserve nothing)' }) inProgressQty: number;
+  @ApiProperty({ description: 'On purchase orders (no PO module yet — 0)' }) orderedQty: number;
+  @ApiProperty({ description: 'In draft RFQs — informational' }) draftRfqQty: number;
+  @ApiProperty({ description: 'Requested − Stock on Hand − In Progress − Ordered (never below 0)' }) balanceQty: number;
   @ApiProperty({ enum: RequisitionLineSource }) source: RequisitionLineSource;
   @ApiPropertyOptional() sourceReference: string | null;
 }

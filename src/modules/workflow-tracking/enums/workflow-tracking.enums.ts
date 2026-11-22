@@ -48,6 +48,8 @@ export enum WorkflowAction {
   UNASSIGNED     = 'UNASSIGNED',
   // RFQ: sent to the vendor; the vendor's quotation submitted.
   ISSUED         = 'ISSUED',
+  // RFQ: a new revision (New Version) was created.
+  REVISED        = 'REVISED',
   // RFQ Acknowledgement Form: the vendor will / will not participate.
   ACKNOWLEDGED   = 'ACKNOWLEDGED',
   DECLINED       = 'DECLINED',

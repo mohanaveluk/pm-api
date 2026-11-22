@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import type { Content, ContextPageSize, TableCell, TDocumentDefinitions } from 'pdfmake/interfaces';
-import { RfqDocumentSection, RfqNdaScope, RfqStatus } from './enums/rfq.enums';
-import { RfqDocumentResponseDto, RfqResponseDto } from './dto/rfq-response.dto';
+import {
+  RfqBidStatus, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqNdaScope, RfqStatus, RfqVendorStatus,
+} from './enums/rfq.enums';
+import { RfqDocumentResponseDto, RfqResponseDto, RfqVendorResponseDetailDto } from './dto/rfq-response.dto';
 
 // pdfmake's server build is CommonJS; its fonts ship base64-encoded in vfs_fonts.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -38,15 +40,32 @@ const STATUS_LABELS: Record<RfqStatus, string> = {
   [RfqStatus.ACKNOWLEDGED]: 'Acknowledged',
   [RfqStatus.DECLINED]: 'Declined',
   [RfqStatus.QUOTED]: 'Response Submitted',
+  [RfqStatus.SUPERSEDED]: 'Superseded',
   [RfqStatus.COMPLETED]: 'Completed',
   [RfqStatus.APPROVED]: 'Approved',
   [RfqStatus.CANCELLED]: 'Cancelled',
+};
+
+const VENDOR_STATUS_LABELS: Record<RfqVendorStatus, string> = {
+  [RfqVendorStatus.INVITED]: 'Not sent',
+  [RfqVendorStatus.ISSUED]: 'Awaiting acknowledgement',
+  [RfqVendorStatus.ACKNOWLEDGED]: 'Acknowledged',
+  [RfqVendorStatus.DECLINED]: 'Declined',
+  [RfqVendorStatus.RESPONDED]: 'Response submitted',
+};
+
+const EMAIL_STATUS_LABELS: Record<RfqEmailStatus, string> = {
+  [RfqEmailStatus.NOT_SENT]: 'Not sent',
+  [RfqEmailStatus.PENDING]: 'Sending',
+  [RfqEmailStatus.SENT]: 'Sent',
+  [RfqEmailStatus.FAILED]: 'Failed',
 };
 
 const NDA_LABELS: Record<RfqNdaScope, string> = {
   [RfqNdaScope.TECHNICAL]: 'Technical',
   [RfqNdaScope.COMMERCIAL]: 'Commercial',
   [RfqNdaScope.TECHNICAL_AND_COMMERCIAL]: 'Technical and Commercial',
+  [RfqNdaScope.BUDGETARY]: 'Budgetary',
 };
 
 const SECTION_LABELS: Record<RfqDocumentSection, string> = {
@@ -188,10 +207,10 @@ function documentRows(docs: RfqDocumentResponseDto[]): TableCell[][] {
 }
 
 /**
- * The RFQ as a PDF: the buyer's package (letter, instructions, scope,
- * technical, commercial, price schedule, documents) and — once the vendor has
- * answered — its acknowledgement, prices, checklist, compliance answers and
- * deviations. Built with pdfmake (no browser needed).
+ * An RFQ revision as a PDF: the buyer's package (letter, instructions, scope,
+ * technical, commercial, items, documents), the vendors (buyer only), and one
+ * section per vendor response — a vendor's copy holds only its own response.
+ * Built with pdfmake (no browser needed).
  */
 @Injectable()
 export class RfqPdfService {
@@ -213,10 +232,9 @@ export class RfqPdfService {
   }
 
   definition(rfq: RfqResponseDto, organizationName: string | null): TDocumentDefinitions {
-    const currency = rfq.quotedCurrency ? ` (${rfq.quotedCurrency})` : '';
     const items = rfq.items.slice().sort((a, b) => a.lineNumber - b.lineNumber);
-    const charges = rfq.otherCharges.slice().sort((a, b) => a.sequence - b.sequence);
-    const ack = rfq.acknowledgement;
+    const requirement = new Map(rfq.compliances.map((c) => [c.id, c]));
+    const vendorView = rfq.permissions?.viewer === 'VENDOR';
     let n = 0;
 
     const content: Content[] = [
@@ -253,19 +271,20 @@ export class RfqPdfService {
         ['Material Requisitions', rfq.requisitions.map((r) => r.mrNumber).join(', ') || '—'],
         ['Tracking ID', dash(rfq.trackingId)],
         ['Sealed Bid', rfq.sealedBid ? 'Yes' : 'No'],
-        ['Non-Disclosure Agreement', rfq.ndaScope ? NDA_LABELS[rfq.ndaScope] : 'Not required'],
+        ['Type of Bid', rfq.ndaScope ? NDA_LABELS[rfq.ndaScope] : '—'],
         ['Contact Person', [rfq.contactName, rfq.contactEmail, rfq.contactPhone].filter(Boolean).join('\n') || '—'],
-        ['Quoted Currency', dash(rfq.quotedCurrency)],
+        ['Vendors', vendorView ? '1' : String(rfq.vendors.length)],
       ]),
-      {
-        stack: [
-          { text: 'To', style: 'label' },
-          { text: dash(rfq.vendorName), bold: true },
-          ...(rfq.vendorAddress ? [{ text: rfq.vendorAddress, color: COLOR.muted }] : []),
-          ...(rfq.vendorEmail ? [{ text: rfq.vendorEmail, color: COLOR.muted }] : []),
-        ],
-        margin: [0, 0, 0, 8],
-      },
+      ...(vendorView && rfq.vendors[0]
+        ? [{
+          stack: [
+            { text: 'To', style: 'label' },
+            { text: rfq.vendors[0].vendorName, bold: true },
+            ...(rfq.vendors[0].vendorAddress ? [{ text: rfq.vendors[0].vendorAddress, color: COLOR.muted }] : []),
+          ],
+          margin: [0, 0, 0, 8],
+        } as Content]
+        : []),
       { text: [{ text: 'Subject: ', bold: true }, dash(rfq.subject)], margin: [0, 0, 0, 6] },
       { text: dash(rfq.content), margin: [0, 0, 0, 6] },
 
@@ -281,108 +300,51 @@ export class RfqPdfService {
       heading(++n, 'Commercial Terms'),
       ...textBlocks(rfq, COMMERCIAL),
 
-      // ── 6. Price schedule ──
-      // The price schedule is wide: landscape pages.
-      heading(++n, 'Price Schedule', 'landscape'),
+      // ── 6. Items ──
+      heading(++n, 'Price Schedule — Items'),
       grid(
-        [22, 58, '*', 32, 48, 62, 68, 48, 66, 58, 90],
-        ['#', 'Item Code', 'Description', 'UOM', 'RFQ Qty', `Unit Price${currency}`, `Total Price${currency}`,
-          'Exch. Rate', 'Total (USD)', 'Delivery', 'Remarks'],
+        [24, 60, '*', 40, 60, 60],
+        ['#', 'Item Code', 'Description', 'UOM', 'Source', 'RFQ Qty'],
         items.map((i) => [
           { text: String(i.lineNumber), alignment: 'center' },
           { text: i.itemCode },
           { text: i.description },
           { text: dash(i.uom) },
+          { text: i.mrNumber ?? 'Material Master' },
           { text: qty(i.rfqQuantity), alignment: 'right' },
-          { text: num(i.unitPrice), alignment: 'right' },
-          { text: num(i.totalPrice), alignment: 'right' },
-          { text: i.exchangeRate == null ? '—' : num(i.exchangeRate, 2), alignment: 'right' },
-          { text: num(i.totalPriceUsd), alignment: 'right' },
-          { text: dash(i.deliveryDuration) },
-          { text: dash(i.remarks) },
         ]),
         'No items.',
       ),
-      {
-        stack: [
-          grid(
-            [22, '*', 110],
-            ['#', 'Other Charges', `Amount${currency}`],
-            charges.map((c, i) => [
-              { text: String(i + 1), alignment: 'center' },
-              { text: c.title },
-              { text: num(c.amount), alignment: 'right' },
-            ]),
-            'No other charges.',
-          ),
-          {
-            table: {
-              widths: ['*', 130],
-              body: [
-                [{ text: `Quotation total${currency}`, bold: true, alignment: 'right' }, { text: num(rfq.quotedTotal), bold: true, alignment: 'right' }],
-                [{ text: 'Items total (USD)', alignment: 'right', color: COLOR.muted }, { text: num(rfq.quotedTotalUsd), alignment: 'right', color: COLOR.muted }],
-              ],
-            },
-            layout: 'noBorders',
-            margin: [0, 0, 0, 10],
-          },
-        ],
-        // Other charges and the totals stay on one page.
-        unbreakable: true,
-      },
+
+      // ── Vendor qualification ──
+      ...(rfq.additionalQualificationRequirements
+        ? [heading(++n, 'Additional Qualification Documents'), { text: rfq.additionalQualificationRequirements, margin: [0, 0, 0, 8] } as Content]
+        : []),
 
       // ── 7. Documents ──
-      heading(++n, 'Documents', 'portrait'),
+      heading(++n, 'Documents'),
       grid([22, 110, '*', 120, 75], ['#', 'Section', 'Document', 'File', 'Source'], documentRows(rfq.documents), 'No documents.'),
     ];
 
-    // ── 8. Vendor acknowledgement ──
-    content.push(heading(++n, 'Vendor Acknowledgement'));
-    if (ack) {
-      content.push(facts([
-        ['Participation', ack.participate ? 'Yes' : 'No'],
-        ['Will submit a quotation', ack.willSubmitQuotation ? 'Yes' : 'No'],
-        ['Vendor Name', ack.vendorName],
-        ['Contact Person', ack.contactPerson],
-        ['Email', ack.email],
-        ['Phone', dash(ack.phone)],
-        ['Name', ack.vendorName],
-        ['Date', dateTime(ack.acknowledgedAt)],
-      ]));
-    } else {
-      content.push({ text: 'Not acknowledged yet.', color: COLOR.muted, italics: true });
+    // ── 8. Vendors (the buyer's view) ──
+    if (!vendorView) {
+      content.push(heading(++n, 'Vendors'));
+      content.push(grid([22, '*', 80, 70, 80, 80], ['#', 'Vendor', 'Status', 'Email', 'Responded', 'Total'],
+        rfq.vendors.map((v, i): TableCell[] => [
+          { text: String(i + 1), alignment: 'center' },
+          { stack: [{ text: v.vendorName }, ...(v.vendorEmail ? [{ text: v.vendorEmail, color: COLOR.muted, fontSize: 7 }] : [])] },
+          { text: VENDOR_STATUS_LABELS[v.status] ?? v.status },
+          { text: EMAIL_STATUS_LABELS[v.emailStatus] ?? v.emailStatus },
+          { text: v.respondedAt ? dateTime(v.respondedAt) : '—' },
+          { text: v.quotedTotal != null ? `${num(v.quotedTotal)}${v.quotedCurrency ? ` ${v.quotedCurrency}` : ''}` : '—', alignment: 'right' },
+        ]), 'No vendors.'));
     }
 
-    // ── 9. Checklist ──
-    content.push(heading(++n, 'Checklist'));
-    for (const [section, title] of [['TECHNICAL', 'Technical offer must include'], ['COMMERCIAL', 'Commercial offer must include']] as const) {
-      const rows = rfq.checklist.filter((c) => c.section === section).sort((a, b) => a.sequence - b.sequence);
-      content.push({ text: title, style: 'h3' });
-      content.push(grid([22, '*', 70, '*'], ['#', 'Item', 'Included', 'Reason (if No)'],
-        rows.map((c, i) => [{ text: String(i + 1), alignment: 'center' }, { text: c.label }, yesNo(c.provided), { text: dash(c.reason) }])));
+    // ── One section per vendor response ──
+    for (const r of rfq.responses) {
+      if (r.status === RfqVendorStatus.INVITED) continue;
+      content.push(...this.responseSection(++n, r, items, requirement));
     }
-
-    // ── 10. Compliance ──
-    content.push(heading(++n, 'Compliance'));
-    content.push(grid([28, '*', 120, 55, 110], ['Sr#', 'Requirement', 'Vendor Response', 'Compliant', 'Remarks'],
-      rfq.compliances.slice().sort((a, b) => a.sequence - b.sequence).map((c, i) => [
-        { text: String(i + 1), alignment: 'center' },
-        { stack: [{ text: c.requirement }, ...(c.sourceMrNumber ? [{ text: `From ${c.sourceMrNumber}`, color: COLOR.muted, fontSize: 7 }] : [])] },
-        { text: dash(c.vendorResponse) },
-        yesNo(c.compliant),
-        { text: dash(c.remarks) },
-      ]), 'No compliance items.'));
-
-    // ── 11. Deviation ──
-    content.push(heading(++n, 'Deviation'));
-    content.push(grid([28, 60, '*', 60, '*'], ['Sr#', 'Clause No.', 'RFQ Requirement', 'Vendor Deviation', 'Justification'],
-      rfq.deviations.slice().sort((a, b) => a.sequence - b.sequence).map((d, i) => [
-        { text: String(i + 1), alignment: 'center' },
-        { text: d.clauseNo },
-        { text: d.rfqRequirement },
-        yesNo(d.vendorDeviation),
-        { text: dash(d.justification) },
-      ]), 'No deviations.'));
 
     const generated = dateTime(new Date());
     return {
@@ -410,5 +372,125 @@ export class RfqPdfService {
       }),
       content,
     };
+  }
+
+  /** One vendor's response: acknowledgement, prices (landscape), qualification documents, checklist, compliance, deviations. */
+  private responseSection(
+    n: number, r: RfqVendorResponseDetailDto, items: RfqResponseDto['items'],
+    requirements: Map<string, RfqResponseDto['compliances'][number]>,
+  ): Content[] {
+    const currency = r.quotedCurrency ? ` (${r.quotedCurrency})` : '';
+    const quotes = new Map(r.quotes.map((q) => [q.rfqItemId, q]));
+    const ack = r.acknowledgement;
+    const out: Content[] = [
+      heading(n, `Response — ${r.vendorName}`, 'landscape'),
+      facts([
+        ['Status', VENDOR_STATUS_LABELS[r.status] ?? r.status],
+        ['Submitted', r.respondedAt ? dateTime(r.respondedAt) : '—'],
+        ['Participation', ack ? (ack.participate ? 'Yes' : 'No') : '—'],
+        ['Will submit a quotation', ack ? (ack.willSubmitQuotation ? 'Yes' : 'No') : '—'],
+        ['Contact Person', ack ? [ack.contactPerson, ack.email, ack.phone].filter(Boolean).join('\n') : '—'],
+        ['Acknowledged', ack ? dateTime(ack.acknowledgedAt) : '—'],
+        ['Lines bid', `${r.bidCount} of ${items.length}${r.notToBidCount ? ` (${r.notToBidCount} not to bid)` : ''}`],
+        ['Quoted Currency', dash(r.quotedCurrency)],
+      ]),
+      { text: 'Price Schedule', style: 'h3' },
+      grid(
+        [22, 58, '*', 30, 44, 52, 60, 66, 44, 62, 56, 80],
+        ['#', 'Item Code', 'Description', 'UOM', 'RFQ Qty', 'Bid', `Unit Price${currency}`, `Total Price${currency}`,
+          'Exch. Rate', 'Total (USD)', 'Delivery', 'Remarks'],
+        items.map((i): TableCell[] => {
+          const q = quotes.get(i.id);
+          const notBid = q?.bidStatus === RfqBidStatus.NOT_TO_BID;
+          return [
+            { text: String(i.lineNumber), alignment: 'center' },
+            { text: i.itemCode },
+            { text: i.description },
+            { text: dash(i.uom) },
+            { text: qty(i.rfqQuantity), alignment: 'right' },
+            q?.bidStatus
+              ? { text: notBid ? 'Not to Bid' : 'Bid', bold: true, color: notBid ? COLOR.no : COLOR.yes }
+              : { text: '—', color: COLOR.muted },
+            { text: notBid ? '—' : num(q?.unitPrice), alignment: 'right' },
+            { text: notBid ? '—' : num(q?.totalPrice), alignment: 'right' },
+            { text: notBid || q?.exchangeRate == null ? '—' : num(q.exchangeRate, 2), alignment: 'right' },
+            { text: notBid ? '—' : num(q?.totalPriceUsd), alignment: 'right' },
+            { text: dash(q?.deliveryDuration) },
+            { text: dash(q?.remarks) },
+          ];
+        }),
+        'No items.',
+      ),
+      {
+        stack: [
+          grid([22, 150, '*', 110], ['#', 'Other Charges', 'Charge Description', `Amount${currency}`],
+            r.otherCharges.map((c, i) => [
+              { text: String(i + 1), alignment: 'center' },
+              { text: c.title },
+              { text: dash(c.description) },
+              { text: num(c.amount), alignment: 'right' },
+            ]), 'No other charges.'),
+          {
+            table: {
+              widths: ['*', 130],
+              body: [
+                [{ text: `Quotation total${currency} — bid lines and other charges`, bold: true, alignment: 'right' },
+                  { text: num(r.quotedTotal), bold: true, alignment: 'right' }],
+                [{ text: 'Bid lines total (USD)', alignment: 'right', color: COLOR.muted },
+                  { text: num(r.quotedTotalUsd), alignment: 'right', color: COLOR.muted }],
+              ],
+            },
+            layout: 'noBorders',
+            margin: [0, 0, 0, 10],
+          },
+        ],
+        unbreakable: true,
+      },
+
+      { text: `Qualification Documents — ${r.vendorName}`, style: 'h3', pageBreak: 'before', pageOrientation: 'portrait' },
+      grid([22, '*', 150, 90], ['#', 'Document', 'File', 'Source'],
+        r.qualificationDocuments.map((d, i) => [
+          { text: String(i + 1), alignment: 'center' },
+          { text: d.documentName, link: d.documentUrl, color: COLOR.primary, decoration: 'underline' },
+          { text: dash(d.fileName) },
+          { text: d.vendorDocumentId ? 'Vendor Master' : 'Uploaded' },
+        ]), 'No qualification documents.'),
+    ];
+
+    for (const [section, title] of [['TECHNICAL', 'Checklist — Technical offer must include'], ['COMMERCIAL', 'Checklist — Commercial offer must include']] as const) {
+      const rows = r.checklist.filter((c) => c.section === section).sort((a, b) => a.sequence - b.sequence);
+      out.push({ text: title, style: 'h3' });
+      out.push(grid([22, '*', 70, '*'], ['#', 'Item', 'Included', 'Reason (if No)'],
+        rows.map((c, i) => [{ text: String(i + 1), alignment: 'center' }, { text: c.label }, yesNo(c.provided), { text: dash(c.reason) }])));
+    }
+
+    const answers = new Map(r.complianceAnswers.map((a) => [a.rfqComplianceId, a]));
+    out.push({ text: 'Compliance', style: 'h3' });
+    out.push(grid([28, '*', 120, 55, 110], ['Sr#', 'Requirement', 'Vendor Response', 'Compliant', 'Remarks'],
+      [...requirements.values()].sort((a, b) => a.sequence - b.sequence).map((c, i): TableCell[] => {
+        const a = answers.get(c.id);
+        return [
+          { text: String(i + 1), alignment: 'center' },
+          { stack: [{ text: c.requirement }, ...(c.sourceMrNumber ? [{ text: `From ${c.sourceMrNumber}`, color: COLOR.muted, fontSize: 7 }] : [])] },
+          { text: dash(a?.vendorResponse) },
+          yesNo(a?.compliant),
+          { text: dash(a?.remarks) },
+        ];
+      }), 'No compliance items.'));
+
+    for (const [category, title] of [[RfqDeviationCategory.TECHNICAL, 'Technical Deviations'], [RfqDeviationCategory.COMMERCIAL, 'Commercial Deviations']] as const) {
+      out.push({ text: title, style: 'h3' });
+      // Commercial deviations are taken against the RFQ's terms and conditions.
+      const requirement = category === RfqDeviationCategory.COMMERCIAL ? 'Terms and Conditions' : 'RFQ Requirement';
+      out.push(grid([28, 60, '*', 60, '*'], ['Sr#', 'Clause No.', requirement, 'Vendor Deviation', 'Justification'],
+        r.deviations.filter((d) => d.category === category).map((d, i) => [
+          { text: String(i + 1), alignment: 'center' },
+          { text: d.clauseNo },
+          { text: d.rfqRequirement },
+          yesNo(d.vendorDeviation),
+          { text: dash(d.justification) },
+        ]), 'None.'));
+    }
+    return out;
   }
 }

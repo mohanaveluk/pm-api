@@ -18,6 +18,8 @@ import { MaterialRequisitionItem } from '../material-requisition/entities/materi
 import { MaterialRequisitionDocument } from '../material-requisition/entities/material-requisition-document.entity';
 import { MaterialRequisitionCompliance } from '../material-requisition/entities/material-requisition-compliance.entity';
 import { MaterialRequisitionDeviation } from '../material-requisition/entities/material-requisition-deviation.entity';
+import { MaterialRequisitionParticipant } from '../material-requisition/entities/material-requisition-participant.entity';
+import { Material } from '../material/entities/material.entity';
 import { Rfq } from './entities/rfq.entity';
 import { RfqRequisition } from './entities/rfq-requisition.entity';
 import { RfqItem } from './entities/rfq-item.entity';
@@ -27,20 +29,40 @@ import { RfqChecklistItem } from './entities/rfq-checklist-item.entity';
 import { RfqCompliance } from './entities/rfq-compliance.entity';
 import { RfqDeviation } from './entities/rfq-deviation.entity';
 import { RfqAcknowledgement } from './entities/rfq-acknowledgement.entity';
+import { RfqMaster } from './entities/rfq-master.entity';
+import { RfqVendor } from './entities/rfq-vendor.entity';
+import { RfqVendorItemQuote } from './entities/rfq-vendor-item-quote.entity';
+import { RfqVendorOtherCharge } from './entities/rfq-vendor-other-charge.entity';
+import { RfqVendorChecklistItem } from './entities/rfq-vendor-checklist-item.entity';
+import { RfqVendorComplianceAnswer } from './entities/rfq-vendor-compliance-answer.entity';
+import { RfqVendorDeviation } from './entities/rfq-vendor-deviation.entity';
+import { RfqResponseShare } from './entities/rfq-response-share.entity';
+import { RfqAccessService } from './rfq-access.service';
+import { RfqVendorResponseService } from './rfq-vendor-response.service';
+import { RfqShareService } from './rfq-share.service';
+import { RfqLegacyMigrationService } from './rfq-legacy-migration.service';
 import { RfqService } from './rfq.service';
 import { RfqNotificationService } from './rfq-notification.service';
 import { RfqPdfService } from './rfq-pdf.service';
 import { RfqController } from './rfq.controller';
+import { RequisitionAllocationService } from './requisition-allocation.service';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([
-      Rfq, RfqRequisition, RfqItem, RfqDocument, RfqOtherCharge, RfqChecklistItem, RfqCompliance, RfqDeviation, RfqAcknowledgement,
+      Rfq, RfqMaster, RfqRequisition, RfqItem, RfqDocument, RfqCompliance,
+      // Each vendor's response on a revision.
+      RfqVendor, RfqVendorItemQuote, RfqVendorOtherCharge, RfqVendorChecklistItem, RfqVendorComplianceAnswer,
+      RfqVendorDeviation, RfqResponseShare,
+      // Single-vendor tables of RFQs saved before (read by RfqLegacyMigrationService).
+      RfqOtherCharge, RfqChecklistItem, RfqDeviation, RfqAcknowledgement,
       MaterialRequisition, MaterialRequisitionItem, MaterialRequisitionDocument,
-      MaterialRequisitionCompliance, MaterialRequisitionDeviation,
+      MaterialRequisitionCompliance, MaterialRequisitionDeviation, MaterialRequisitionParticipant,
+      // Price-schedule lines picked straight from the Material Master.
+      Material,
       Project, Client, Vendor, VendorAddress, VendorDocument, User, MasterCodeCounter,
     ]),
-    // The RFQ email to the vendor.
+    // The RFQ emails (each vendor separately), the buyer's notice and shared responses.
     EmailModule,
     // RFQ steps join the requisition's workflow timeline (trackingId).
     WorkflowTrackingModule,
@@ -48,8 +70,11 @@ import { RfqController } from './rfq.controller';
     // Only projects the buyer can see.
     UserProjectMappingModule,
   ],
-  providers: [MasterCodeService, CloudStorageService, RfqService, RfqNotificationService, RfqPdfService],
+  providers: [
+    MasterCodeService, CloudStorageService, RfqAccessService, RfqService, RfqVendorResponseService, RfqShareService,
+    RfqNotificationService, RfqPdfService, RfqLegacyMigrationService, RequisitionAllocationService,
+  ],
   controllers: [RfqController],
-  exports: [RfqService],
+  exports: [RfqService, RequisitionAllocationService],
 })
 export class RfqModule {}

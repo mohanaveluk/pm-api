@@ -93,6 +93,13 @@ export class MasterCodeService {
     return String(counter.lastSequence).padStart(padWidth, '0');
   }
 
+  // The code the next generateCode() would hand out — for display only (not
+  // reserved: a concurrent create may take it first).
+  async previewCode(organizationId: string, sequenceKey: MasterSequenceKey, padWidth: number = CODE_PAD_WIDTH): Promise<string> {
+    const counter = await this.counterRepo.findOne({ where: { organizationId, sequenceKey } });
+    return String(Number(counter?.lastSequence ?? 0) + 1).padStart(padWidth, '0');
+  }
+
   // Convenience wrapper for services that have no transaction of their own:
   // opens one, runs `work` with the freshly generated code, and commits.
   // Keeping the code generation and the insert in the SAME transaction is what
