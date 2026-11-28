@@ -1,10 +1,12 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
-  ArrayMaxSize, ArrayUnique, IsEmail, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional,
-  IsString, IsUUID, IsUrl, Matches, Max, MaxLength, Min, ValidateNested,
+  ArrayMaxSize, ArrayMinSize, ArrayUnique, IsEmail, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional,
+  IsString, IsUUID, IsUrl, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
 } from 'class-validator';
-import { RfqDocumentSection, RfqNdaScope, RfqStatus } from '../enums/rfq.enums';
+import {
+  RFQ_MAX_VENDORS, RFQ_NUMBER_PATTERN, RfqBidStatus, RfqDeviationCategory, RfqDocumentSection, RfqItemSource, RfqNdaScope, RfqStatus, RfqVendorStatus,
+} from '../enums/rfq.enums';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const text = (max = 10000) => [IsOptional(), IsString(), MaxLength(max)];
@@ -47,9 +49,19 @@ export class RfqDocumentDto {
 }
 
 export class RfqItemDto {
-  @ApiProperty({ description: 'The material requisition line put out for quotation' })
-  @IsUUID()
-  requisitionItemId: string;
+  @ApiPropertyOptional({ enum: RfqItemSource, default: RfqItemSource.MATERIAL_REQUISITION })
+  @IsOptional() @IsEnum(RfqItemSource)
+  source?: RfqItemSource;
+
+  @ApiPropertyOptional({ description: 'The material requisition line put out for quotation (source MATERIAL_REQUISITION)' })
+  @ValidateIf((o: RfqItemDto) => (o.source ?? RfqItemSource.MATERIAL_REQUISITION) === RfqItemSource.MATERIAL_REQUISITION)
+  @IsUUID('all', { message: 'Pick the material requisition line' })
+  requisitionItemId?: string | null;
+
+  @ApiPropertyOptional({ description: 'The Material Master material (source MATERIAL_MASTER)' })
+  @ValidateIf((o: RfqItemDto) => o.source === RfqItemSource.MATERIAL_MASTER)
+  @IsUUID('all', { message: 'Pick the material' })
+  materialId?: string | null;
 
   @ApiProperty({ example: 10, description: 'Up to what the requisition line still has open' })
   @Type(() => Number) @IsNumber({ maxDecimalPlaces: 3 }) @Min(0.001)
@@ -75,13 +87,16 @@ export class RfqComplianceDto {
 export class CreateRfqDto {
   // NOTE: `code` is absent by design — it is server-generated (0001, 0002, …).
 
-  @ApiPropertyOptional({ nullable: true, description: 'Leave empty to use the system code' })
+  @ApiPropertyOptional({ nullable: true, description: 'Leave empty to use the system code. Only on the first revision while it is a draft.' })
   @IsOptional() @IsString() @MaxLength(50)
+  @Matches(RFQ_NUMBER_PATTERN, { message: 'RFQ number: start with a letter or digit; then letters, digits, spaces, - _ / . (max 50)' })
   rfqNumber?: string | null;
 
-  @ApiPropertyOptional({ default: 0 })
-  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(999)
-  revisionNo?: number;
+  @ApiPropertyOptional({ enum: RfqItemSource, default: RfqItemSource.MATERIAL_REQUISITION, description: 'Where the price-schedule materials come from' })
+  @IsOptional() @IsEnum(RfqItemSource)
+  materialSource?: RfqItemSource;
+
+  // NOTE: revisionNo is absent by design — 0 on create, then +1 per "New Version".
 
   @ApiProperty() @IsUUID()
   projectId: string;
@@ -98,13 +113,14 @@ export class CreateRfqDto {
   @IsOptional() @IsBoolean()
   sealedBid?: boolean;
 
-  @ApiPropertyOptional({ enum: RfqNdaScope, nullable: true })
+  @ApiPropertyOptional({ enum: RfqNdaScope, nullable: true, description: 'Type of Bid (required to issue)' })
   @IsOptional() @IsEnum(RfqNdaScope)
   ndaScope?: RfqNdaScope | null;
 
-  @ApiPropertyOptional({ nullable: true, description: 'Vendor from the Vendor Master (required to issue)' })
-  @IsOptional() @IsUUID()
-  vendorId?: string | null;
+  @ApiPropertyOptional({ type: [String], description: 'Vendors from the Vendor Master, in order (at least one to issue); replaces the stored list' })
+  @IsOptional() @IsArray() @ArrayMaxSize(RFQ_MAX_VENDORS) @ArrayUnique({ message: 'A vendor is selected twice' })
+  @IsUUID('all', { each: true })
+  vendorIds?: string[];
 
   @ApiPropertyOptional() @OptionalText(500) subject?: string | null;
   @ApiPropertyOptional() @OptionalText() content?: string | null;
@@ -134,6 +150,7 @@ export class CreateRfqDto {
   @ApiPropertyOptional() @OptionalText() insuranceRequirements?: string | null;
   @ApiPropertyOptional() @OptionalText() packingMarking?: string | null;
   @ApiPropertyOptional() @OptionalText() commercialDocumentation?: string | null;
+  @ApiPropertyOptional({ description: 'Additional qualification documents required from the vendors' }) @OptionalText() additionalQualificationRequirements?: string | null;
 
   @ApiPropertyOptional({ type: [String], description: 'Approved material requisitions the RFQ is raised from' })
   @IsOptional() @IsArray() @ArrayMaxSize(50) @ArrayUnique() @IsUUID('all', { each: true })
@@ -147,7 +164,7 @@ export class CreateRfqDto {
   @IsOptional() @IsArray() @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => RfqComplianceDto)
   compliances?: RfqComplianceDto[];
 
-  @ApiPropertyOptional({ type: [RfqDocumentDto], description: "The buyer's documents (all sections but VENDOR_QUALIFICATION)" })
+  @ApiPropertyOptional({ type: [RfqDocumentDto], description: "The buyer's documents (package sections only)" })
   @IsOptional() @IsArray() @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => RfqDocumentDto)
   documents?: RfqDocumentDto[];
 }
@@ -157,8 +174,12 @@ export class UpdateRfqDto extends PartialType(CreateRfqDto) {}
 // ── Vendor: the quotation ────────────────────────────────────────────
 
 export class RfqItemPriceDto {
-  @ApiProperty() @IsUUID()
+  @ApiProperty({ description: 'The price-schedule line (rfq item id)' }) @IsUUID()
   id: string;
+
+  @ApiPropertyOptional({ enum: RfqBidStatus, nullable: true, description: 'BID needs a unit price; NOT_TO_BID needs none and is left out of the totals' })
+  @IsOptional() @IsEnum(RfqBidStatus)
+  bidStatus?: RfqBidStatus | null;
 
   @ApiPropertyOptional({ nullable: true }) @IsOptional() @Type(() => Number) @IsNumber() @Min(0)
   unitPrice?: number | null;
@@ -179,6 +200,9 @@ export class RfqOtherChargeDto {
   @IsString() @IsNotEmpty({ message: 'Enter the title of the charge' }) @MaxLength(255)
   title: string;
 
+  @ApiPropertyOptional({ example: 'Sea freight to site, including insurance', nullable: true }) @OptionalText(1000)
+  description?: string | null;
+
   @ApiProperty({ example: 1250 })
   @Type(() => Number) @IsNumber() @Min(0)
   amount: number;
@@ -196,7 +220,7 @@ export class RfqChecklistAnswerDto {
 }
 
 export class RfqComplianceAnswerDto {
-  @ApiProperty() @IsUUID()
+  @ApiProperty({ description: 'The compliance requirement (rfq compliance id)' }) @IsUUID()
   id: string;
 
   @ApiPropertyOptional({ nullable: true }) @OptionalText(2000)
@@ -210,6 +234,10 @@ export class RfqComplianceAnswerDto {
 }
 
 export class RfqDeviationDto {
+  @ApiPropertyOptional({ enum: RfqDeviationCategory, default: RfqDeviationCategory.TECHNICAL })
+  @IsOptional() @IsEnum(RfqDeviationCategory)
+  category?: RfqDeviationCategory;
+
   @ApiProperty({ example: '4.2.1' })
   @IsString() @IsNotEmpty({ message: 'Clause No. is required' }) @MaxLength(50)
   clauseNo: string;
@@ -247,15 +275,15 @@ export class RfqVendorResponseDto {
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => RfqComplianceAnswerDto)
   compliances?: RfqComplianceAnswerDto[];
 
-  @ApiPropertyOptional({ type: [RfqDeviationDto], description: 'Complete set, in Sr# order; replaces the stored one' })
+  @ApiPropertyOptional({ type: [RfqDeviationDto], description: 'Technical and commercial deviations — complete set, in Sr# order per category; replaces the stored one' })
   @IsOptional() @IsArray() @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => RfqDeviationDto)
   deviations?: RfqDeviationDto[];
 
-  @ApiPropertyOptional({ type: [RfqDocumentDto], description: 'Qualification documents (section VENDOR_QUALIFICATION)' })
+  @ApiPropertyOptional({ type: [RfqDocumentDto], description: 'Qualification documents (section VENDOR_QUALIFICATION). Every active Vendor Master document is always included.' })
   @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => RfqDocumentDto)
   qualificationDocuments?: RfqDocumentDto[];
 
-  @ApiPropertyOptional({ default: false, description: 'true submits the quotation (status QUOTED); it can still be revised' })
+  @ApiPropertyOptional({ default: false, description: 'true submits the response (vendor status RESPONDED; the buyer is emailed); it can still be revised' })
   @IsOptional() @IsBoolean()
   submit?: boolean;
 }
@@ -297,9 +325,13 @@ export class RfqQueryDto {
   @ApiPropertyOptional({ enum: ['ASC', 'DESC'], default: 'DESC' }) @IsOptional() @IsIn(['ASC', 'DESC'])
   sortOrder?: 'ASC' | 'DESC' = 'DESC';
 
-  @ApiPropertyOptional({ enum: ['vendor', 'project'], description: 'Order the page by vendor or project first (grouped view); the response then carries each group\'s totals' })
-  @IsOptional() @IsIn(['vendor', 'project'])
-  groupBy?: 'vendor' | 'project';
+  @ApiPropertyOptional({ enum: ['project'], description: 'Order the page by project first (grouped view); the response then carries each group\'s totals' })
+  @IsOptional() @IsIn(['project'])
+  groupBy?: 'project';
+
+  @ApiPropertyOptional({ enum: RfqVendorStatus, description: "Vendor list: only RFQs where the vendor's own status is this" })
+  @IsOptional() @IsEnum(RfqVendorStatus)
+  vendorStatus?: RfqVendorStatus;
 }
 
 export class RfqRequisitionOptionsQueryDto {
@@ -310,6 +342,10 @@ export class RfqRequisitionOptionsQueryDto {
   @ApiPropertyOptional({ description: 'Only the requisitions of this project' })
   @IsOptional() @IsUUID()
   projectId?: string;
+
+  @ApiPropertyOptional({ description: 'The RFQ being edited — its own reservation does not count against the balance' })
+  @IsOptional() @IsUUID()
+  excludeRfqId?: string;
 }
 
 export class RfqRequisitionContentQueryDto {
@@ -321,6 +357,20 @@ export class RfqRequisitionContentQueryDto {
   @ApiPropertyOptional({ description: 'The RFQ being edited — its own quantities do not count against the balance' })
   @IsOptional() @IsUUID()
   excludeRfqId?: string;
+}
+
+export class RfqMaterialOptionsQueryDto {
+  @ApiPropertyOptional({ description: 'Material code, description, group, commodity (category), manufacturer or part number' })
+  @IsOptional() @IsString() @MaxLength(200)
+  search?: string;
+
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1)
+  page?: number = 1;
+
+  @ApiPropertyOptional({ default: 10 })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100)
+  limit?: number = 10;
 }
 
 export class RfqVendorOptionsQueryDto {
@@ -352,7 +402,23 @@ export class RfqAcknowledgementDto {
   @ApiPropertyOptional({ maxLength: 50 }) @OptionalText(50)
   phone?: string | null;
 
-  @ApiProperty({ type: [RfqDocumentDto], description: 'The acknowledgement documents (section ACKNOWLEDGEMENT); at least one' })
-  @IsArray() @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => RfqDocumentDto)
-  documents: RfqDocumentDto[];
+  @ApiPropertyOptional({ type: [RfqDocumentDto], description: 'The acknowledgement documents (section ACKNOWLEDGEMENT) — optional' })
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => RfqDocumentDto)
+  documents?: RfqDocumentDto[];
+}
+
+// ── Revisions, vendors and sharing ───────────────────────────────────
+
+export class RfqShareResponseDto {
+  @ApiProperty({ type: [String], description: 'Material requisition users to send the response to' })
+  @IsArray() @ArrayMinSize(1, { message: 'Choose at least one recipient' }) @ArrayMaxSize(50) @ArrayUnique()
+  @IsUUID('all', { each: true })
+  userIds: string[];
+
+  @ApiPropertyOptional({ default: false, description: 'Include unit / total prices and currency (left out unless true)' })
+  @IsOptional() @IsBoolean()
+  includePrices?: boolean;
+
+  @ApiPropertyOptional({ nullable: true, maxLength: 2000 }) @OptionalText(2000)
+  message?: string | null;
 }

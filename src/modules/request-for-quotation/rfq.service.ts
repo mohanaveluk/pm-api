@@ -1,5 +1,5 @@
 import {
-  BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnModuleInit, Optional,
+  BadRequestException, ConflictException, Injectable, NotFoundException, OnModuleInit, Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, DataSource, EntityManager, In, Not, Repository } from 'typeorm';
@@ -15,49 +15,46 @@ import { User } from '../user/entity/user.entity';
 import { Project } from '../project/entities/project.entity';
 import { Client } from '../client/entities/client.entity';
 import { Vendor } from '../vendor/entities/vendor.entity';
-import { VendorAddress } from '../vendor/entities/vendor-address.entity';
 import { VendorDocument } from '../vendor/entities/vendor-document.entity';
 import { VendorStatus } from '../vendor/enums/vendor-status.enum';
+import { Organization } from '../organization/entity/organization.entity';
 import { MaterialRequisition } from '../material-requisition/entities/material-requisition.entity';
 import { MaterialRequisitionItem } from '../material-requisition/entities/material-requisition-item.entity';
 import { MaterialRequisitionCompliance } from '../material-requisition/entities/material-requisition-compliance.entity';
 import { MaterialRequisitionDeviation } from '../material-requisition/entities/material-requisition-deviation.entity';
 import { MaterialRequisitionStatus } from '../material-requisition/enums/material-requisition.enums';
+import { Material } from '../material/entities/material.entity';
+import { MaterialStatus } from '../material/enums/material-status.enum';
 import { Rfq } from './entities/rfq.entity';
+import { RfqMaster } from './entities/rfq-master.entity';
 import { RfqRequisition } from './entities/rfq-requisition.entity';
 import { RfqItem } from './entities/rfq-item.entity';
 import { RfqDocument } from './entities/rfq-document.entity';
-import { RfqOtherCharge } from './entities/rfq-other-charge.entity';
-import { RfqChecklistItem } from './entities/rfq-checklist-item.entity';
 import { RfqCompliance } from './entities/rfq-compliance.entity';
-import { RfqDeviation } from './entities/rfq-deviation.entity';
-import { RfqAcknowledgement } from './entities/rfq-acknowledgement.entity';
+import { RfqVendor } from './entities/rfq-vendor.entity';
+import { RfqVendorChecklistItem } from './entities/rfq-vendor-checklist-item.entity';
+import { RfqVendorDeviation } from './entities/rfq-vendor-deviation.entity';
 import {
-  BUYER_DOCUMENT_SECTIONS, RFQ_BUYER_ROLES, RFQ_COMPLIANCE_EDITABLE_STATUSES, RFQ_DEFAULT_CHECKLIST,
-  RFQ_DEFAULT_CONTENT, RFQ_DEFAULT_INSTRUCTIONS, RFQ_DEFAULT_SUBJECT, RFQ_READER_ROLES, RFQ_RELEASED_STATUSES,
-  RFQ_STATUS_TRANSITIONS, RFQ_VENDOR_EDITABLE_STATUSES, RFQ_VENDOR_ROLE, RfqDocumentSection, RfqStatus,
+  BUYER_DOCUMENT_SECTIONS, RFQ_COMPLIANCE_EDITABLE_STATUSES, RFQ_DEFAULT_CHECKLIST, RFQ_DEFAULT_CONTENT,
+  RFQ_DEFAULT_INSTRUCTIONS, RFQ_DEFAULT_SUBJECT, RFQ_READER_ROLES, RFQ_RELEASED_STATUSES, RFQ_STATUS_TRANSITIONS,
+  RFQ_NUMBER_PATTERN, RFQ_RESERVING_STATUSES, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqItemSource, RfqStatus, RfqVendorStatus,
 } from './enums/rfq.enums';
 import {
-  CreateRfqDto, RfqAcknowledgementDto, RfqComplianceDto, RfqDeviationDto, RfqDocumentDto, RfqItemDto, RfqQueryDto,
-  RfqRequisitionContentQueryDto, RfqRequisitionOptionsQueryDto, RfqVendorOptionsQueryDto, RfqVendorResponseDto,
-  UpdateRfqDto, UpdateRfqStatusDto,
+  CreateRfqDto, RfqComplianceDto, RfqDocumentDto, RfqItemDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto,
+  RfqRequisitionOptionsQueryDto, RfqVendorOptionsQueryDto, UpdateRfqDto, UpdateRfqStatusDto,
 } from './dto/rfq-request.dto';
 import {
-  RfqAcknowledgementFormDto, RfqAcknowledgementResponseDto, RfqDefaultsDto, RfqDocumentResponseDto, RfqListItemDto, RfqListResponseDto, RfqPermissionsDto, RfqRequisitionContentDto,
-  RfqRequisitionOptionDto, RfqResponseDto, RfqVendorDocumentDto, RfqVendorOptionDto, RfqVendorSummaryDto,
+  RfqDefaultsDto, RfqListItemDto, RfqListResponseDto, RfqMaterialOptionListDto, RfqPermissionsDto, RfqRequisitionContentDto,
+  RfqRequisitionOptionDto, RfqResponseDto, RfqRevisionHistoryDto, RfqVendorDocumentDto, RfqVendorEntryDto,
+  RfqVendorOptionDto,
 } from './dto/rfq-response.dto';
 import { RfqNotificationService } from './rfq-notification.service';
 import { RfqPdfService } from './rfq-pdf.service';
-import { Organization } from '../organization/entity/organization.entity';
+import { RfqAccessService, RfqActor, RfqViewer } from './rfq-access.service';
+import { addressOf, round, toListItem, toResponse, toVendorEntry } from './rfq-mapper';
+import { AllocationExclusion, LineAllocation, RequisitionAllocationService } from './requisition-allocation.service';
 
-/** Who is acting (from the JWT). */
-export interface RfqActor {
-  userId: string;
-  email: string;
-  name: string;
-  role: string;
-  isInternal: boolean;
-}
+export type { RfqActor } from './rfq-access.service';
 
 const SORT_COLUMNS: Record<string, string> = {
   rfqNumber: 'rfq.rfqNumber',
@@ -76,6 +73,13 @@ const TEXT_FIELDS = [
   'qualityRequirements', 'regulatoryCompliance', 'inspectionTesting', 'documentationRequirements',
   'pricingFormat', 'incoterms', 'paymentTerms', 'taxesDuties', 'warranty', 'liquidatedDamages',
   'performanceGuarantee', 'insuranceRequirements', 'packingMarking', 'commercialDocumentation',
+  'additionalQualificationRequirements',
+] as const;
+
+/** Columns a new revision copies from the one it is made from. */
+const COPIED_COLUMNS = [
+  ...TEXT_FIELDS, 'organizationId', 'code', 'rfqNumber', 'projectId', 'clientId', 'contactName', 'contactEmail',
+  'contactPhone', 'bidClosingDate', 'sealedBid', 'ndaScope', 'materialSource', 'trackingId', 'masterId',
 ] as const;
 
 /** Suggestions for the vendor's "other charges" title. */
@@ -83,14 +87,24 @@ export const RFQ_OTHER_CHARGE_TYPES = [
   'Testing charges', 'Packing charges', 'Documentation charges', 'FCA charges', 'FOB charges', 'Freight charges',
 ];
 
+/** Everything findOne loads for a revision (child collections in separate queries — no cartesian joins). */
+const FULL_RELATIONS = {
+  project: true, client: true, requisitions: true, items: true, documents: true, compliances: true,
+  vendors: { vendor: { addresses: true }, quotes: true, otherCharges: true, checklist: true, complianceAnswers: true, deviations: true },
+} as const;
+
 const today = (): string => new Date().toISOString().slice(0, 10);
 const blank = (v: string | null | undefined): string | null => (v ?? '').trim() || null;
-const round = (v: number, places: number) => Math.round(v * 10 ** places) / 10 ** places;
 
 /**
- * Requests for Quotation: the company buyer writes the package from approved
- * material requisitions and issues it to one vendor (emailed); the vendor
- * answers on the same record. Every step is recorded on the requisition's
+ * Requests for Quotation — the buyer side.
+ *
+ * An RFQ (rfq_masters) has revisions (rfqs: Rev 0, 1, 2, …). The buyer writes a
+ * revision from approved material requisitions and issues it to one or more
+ * vendors; each vendor is emailed separately and answers on its own
+ * rfq_vendors row (see RfqVendorResponseService). Only the latest revision can
+ * change; issuing a newer revision supersedes the older ones (read-only
+ * history, with their responses). Every step is recorded on the requisition's
  * workflow timeline (the RFQ carries the first requisition's trackingId).
  */
 @Injectable()
@@ -98,6 +112,7 @@ export class RfqService implements OnModuleInit {
   constructor(
     @InjectRepository(Rfq) private readonly rfqRepo: Repository<Rfq>,
     @InjectRepository(RfqItem) private readonly itemRepo: Repository<RfqItem>,
+    @InjectRepository(RfqVendor) private readonly rfqVendorRepo: Repository<RfqVendor>,
     @InjectRepository(MaterialRequisition) private readonly mrRepo: Repository<MaterialRequisition>,
     @InjectRepository(MaterialRequisitionItem) private readonly mrItemRepo: Repository<MaterialRequisitionItem>,
     @InjectRepository(Project) private readonly projectRepo: Repository<Project>,
@@ -105,13 +120,15 @@ export class RfqService implements OnModuleInit {
     @InjectRepository(Vendor) private readonly vendorRepo: Repository<Vendor>,
     @InjectRepository(VendorDocument) private readonly vendorDocRepo: Repository<VendorDocument>,
     @InjectRepository(User) private readonly userRepo: Repository<User>,
-    @InjectRepository(RfqAcknowledgement) private readonly ackRepo: Repository<RfqAcknowledgement>,
+    @InjectRepository(Material) private readonly materialRepo: Repository<Material>,
     private readonly dataSource: DataSource,
+    private readonly allocation: RequisitionAllocationService,
     private readonly masterCodeService: MasterCodeService,
     private readonly cloudStorageService: CloudStorageService,
     private readonly tracking: WorkflowTrackingService,
     private readonly notifier: RfqNotificationService,
     private readonly pdfService: RfqPdfService,
+    private readonly access: RfqAccessService,
     private readonly logger: CustomLoggerService,
     @Optional() private readonly notifications?: NotificationService,
     @Optional() private readonly projectAccess?: UserProjectAccessService,
@@ -130,7 +147,7 @@ export class RfqService implements OnModuleInit {
   // ── Editor sources ───────────────────────────────────────────────
 
   /** Defaults for a new RFQ: the letter's subject / content, the instructions, the buyer as contact. */
-  async defaults(actor: RfqActor): Promise<RfqDefaultsDto> {
+  async defaults(actor: RfqActor, organizationId?: string): Promise<RfqDefaultsDto> {
     const me = await this.userRepo.findOne({ where: { id: actor.userId } });
     return {
       subject: RFQ_DEFAULT_SUBJECT,
@@ -140,16 +157,15 @@ export class RfqService implements OnModuleInit {
       contactEmail: me?.email ?? actor.email,
       contactPhone: me?.mobile || null,
       otherChargeTypes: RFQ_OTHER_CHARGE_TYPES,
+      nextRfqNumber: organizationId ? await this.masterCodeService.previewCode(organizationId, MasterSequenceKey.RFQ) : '',
     };
   }
 
   /** Approved material requisitions an RFQ can be raised from (projects the user can see). */
   async requisitionOptions(
-    organizationId: string,
-    query: RfqRequisitionOptionsQueryDto,
-    actor: RfqActor,
+    organizationId: string, query: RfqRequisitionOptionsQueryDto, actor: RfqActor,
   ): Promise<RfqRequisitionOptionDto[]> {
-    this.assertBuyer(actor);
+    this.access.assertBuyer(actor);
     const qb = this.mrRepo.createQueryBuilder('mr')
       .innerJoinAndSelect('mr.project', 'prj')
       .leftJoinAndSelect('prj.client', 'cli')
@@ -171,8 +187,21 @@ export class RfqService implements OnModuleInit {
         .orWhere('LOWER(prj.projectName) LIKE :like')
         .orWhere('LOWER(cli.clientName) LIKE :like')));
     }
-    this.projectAccess?.scope(qb, 'prj', this.viewerOf(actor));
+    this.projectAccess?.scope(qb, 'prj', this.projectViewer(actor));
     const rows = await qb.getMany();
+    const except = query.excludeRfqId ? await this.exclusionFor(organizationId, query.excludeRfqId) : null;
+    const lines = rows.length
+      ? await this.mrItemRepo.find({ where: { requisitionId: In(rows.map((r) => r.id)), organizationId }, select: { id: true, requisitionId: true } })
+      : [];
+    const allocations = await this.allocation.forLines(organizationId, lines.map((l) => l.id), except);
+    const totals = new Map<string, { requested: number; inProgress: number; balance: number; open: number }>();
+    for (const l of lines) {
+      const a = allocations.get(l.id);
+      if (!a) continue;
+      const t = totals.get(l.requisitionId) ?? { requested: 0, inProgress: 0, balance: 0, open: 0 };
+      t.requested += a.requested; t.inProgress += a.inProgress; t.balance += a.balance; if (a.balance > 0) t.open += 1;
+      totals.set(l.requisitionId, t);
+    }
     return rows.map((mr) => ({
       id: mr.id,
       mrNumber: mr.mrNumber,
@@ -184,19 +213,70 @@ export class RfqService implements OnModuleInit {
       itemCount: (mr as unknown as { itemCount: number }).itemCount ?? 0,
       documentCount: (mr as unknown as { documentCount: number }).documentCount ?? 0,
       approvedAt: mr.approvedAt ?? null,
+      requestedQty: round(totals.get(mr.id)?.requested ?? 0, 3),
+      inProgressQty: round(totals.get(mr.id)?.inProgress ?? 0, 3),
+      balanceQty: round(totals.get(mr.id)?.balance ?? 0, 3),
+      openItemCount: totals.get(mr.id)?.open ?? 0,
+      fullyAllocated: (totals.get(mr.id)?.open ?? 0) === 0,
     }));
+  }
+
+  /**
+   * Material Master rows an RFQ line can be picked from (active materials),
+   * searched by code, description, group, commodity (category), manufacturer
+   * or part number — paged.
+   */
+  async materialOptions(organizationId: string, query: RfqMaterialOptionsQueryDto, actor: RfqActor): Promise<RfqMaterialOptionListDto> {
+    this.access.assertBuyer(actor);
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 10;
+    const qb = this.materialRepo.createQueryBuilder('m')
+      .leftJoinAndSelect('m.materialCategory', 'cat')
+      .leftJoinAndSelect('m.materialGroup', 'grp')
+      .leftJoinAndSelect('m.unitOfMeasurement', 'u')
+      .where('m.organizationId = :organizationId', { organizationId })
+      .andWhere('m.isDeleted = :no', { no: false })
+      .andWhere('m.status = :active', { active: MaterialStatus.ACTIVE });
+    const term = query.search?.trim();
+    if (term) {
+      const like = `%${term.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`;
+      qb.andWhere(new Brackets((w) => w
+        .where('LOWER(m.code) LIKE :like', { like })
+        .orWhere('LOWER(m.shortDescription) LIKE :like')
+        .orWhere('LOWER(grp.name) LIKE :like')
+        .orWhere('LOWER(cat.name) LIKE :like')
+        .orWhere('LOWER(m.manufacturerName) LIKE :like')
+        .orWhere('LOWER(m.manufacturerPartNumber) LIKE :like')));
+    }
+    qb.orderBy('m.code', 'ASC').skip((page - 1) * limit).take(limit);
+    const [rows, total] = await qb.getManyAndCount();
+    return {
+      items: rows.map((m) => ({
+        materialId: m.id,
+        code: m.code,
+        description: m.shortDescription,
+        groupName: m.materialGroup?.name ?? null,
+        categoryName: m.materialCategory?.name ?? null,
+        uom: m.unitOfMeasurement?.symbol || m.unitOfMeasurement?.code || null,
+        manufacturerName: m.manufacturerName ?? null,
+        manufacturerPartNumber: m.manufacturerPartNumber ?? null,
+      })),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
   }
 
   /**
    * Everything the editor brings in from the chosen requisitions: their lines
    * (with the quantity still open), compliance items, deviations and documents.
+   * The RFQ being edited (all its revisions) does not count against the balance.
    */
   async requisitionContent(
-    organizationId: string,
-    query: RfqRequisitionContentQueryDto,
-    actor: RfqActor,
+    organizationId: string, query: RfqRequisitionContentQueryDto, actor: RfqActor,
   ): Promise<RfqRequisitionContentDto> {
-    this.assertBuyer(actor);
+    this.access.assertBuyer(actor);
     if (!query.ids.length) return { items: [], compliances: [], deviations: [], documents: [] };
     const mrs = await this.mrRepo.find({
       where: { id: In(query.ids), organizationId, isDeleted: false },
@@ -205,15 +285,16 @@ export class RfqService implements OnModuleInit {
     const order = new Map(query.ids.map((id, i) => [id, i]));
     mrs.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
 
+    const except = query.excludeRfqId ? await this.exclusionFor(organizationId, query.excludeRfqId) : null;
     const itemIds = mrs.flatMap((mr) => (mr.items ?? []).map((i) => i.id));
-    const used = await this.quotedQuantities(organizationId, itemIds, query.excludeRfqId);
+    const allocations = await this.allocation.forLines(organizationId, itemIds, except);
 
     return {
       items: mrs.flatMap((mr) => (mr.items ?? [])
         .slice().sort((a, b) => a.lineNumber - b.lineNumber)
         .map((i) => {
           const mrQuantity = Number(i.requestedQty);
-          const quotedElsewhere = used.get(i.id) ?? 0;
+          const a = allocations.get(i.id);
           return {
             requisitionId: mr.id,
             mrNumber: mr.mrNumber,
@@ -224,8 +305,11 @@ export class RfqService implements OnModuleInit {
             description: i.materialDescription,
             uom: i.uom ?? null,
             mrQuantity,
-            quotedElsewhere,
-            balance: Math.max(0, round(mrQuantity - quotedElsewhere, 3)),
+            stockOnHand: a?.stockOnHand ?? 0,
+            quotedElsewhere: a?.inProgress ?? 0,
+            ordered: a?.ordered ?? 0,
+            draftQty: a?.draft ?? 0,
+            balance: a?.balance ?? mrQuantity,
           };
         })),
       compliances: mrs.flatMap((mr) => (mr.compliances ?? [])
@@ -248,40 +332,25 @@ export class RfqService implements OnModuleInit {
 
   /** Vendors an RFQ can be addressed to: active, not blacklisted, with their primary address. */
   async vendorOptions(organizationId: string, query: RfqVendorOptionsQueryDto, actor: RfqActor): Promise<RfqVendorOptionDto[]> {
-    this.assertBuyer(actor);
+    this.access.assertBuyer(actor);
     const qb = this.vendorRepo.createQueryBuilder('v')
       .leftJoinAndSelect('v.addresses', 'a', 'a.isDeleted = :no', { no: false })
       .where('v.organizationId = :organizationId', { organizationId })
       .andWhere('v.isDeleted = :no')
       .andWhere('v.vendorStatus = :active', { active: VendorStatus.ACTIVE })
       .orderBy('v.vendorName', 'ASC')
-      .take(1000);
+      .take(2000);
     const term = query.search?.trim();
     if (term) {
       const like = `%${term.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`;
       qb.andWhere('(LOWER(v.code) LIKE :like OR LOWER(v.vendorName) LIKE :like OR LOWER(v.email) LIKE :like)', { like });
     }
     const vendors = await qb.getMany();
-    return vendors.map((v) => ({
-      id: v.id, code: v.code, vendorName: v.vendorName, email: v.email ?? null, address: this.addressOf(v.addresses),
-    }));
+    return vendors.map((v) => ({ id: v.id, code: v.code, vendorName: v.vendorName, email: v.email ?? null, address: addressOf(v.addresses) }));
   }
 
-  /** The vendor's Vendor Master documents, to pick qualification documents from. */
-  async vendorDocuments(organizationId: string, rfqId: string, actor: RfqActor): Promise<RfqVendorDocumentDto[]> {
-    const rfq = await this.loadOrThrow(organizationId, rfqId, { vendor: true });
-    this.assertCanRead(rfq, actor);
-    return rfq.vendorId ? this.masterDocuments(organizationId, rfq.vendorId) : [];
-  }
-
-  /** A vendor's Vendor Master documents, for the buyer's Vendor Qualification tab. */
-  async documentsOfVendor(organizationId: string, vendorId: string, actor: RfqActor): Promise<RfqVendorDocumentDto[]> {
-    this.assertBuyer(actor);
-    await this.assertVendor(organizationId, vendorId, false);
-    return this.masterDocuments(organizationId, vendorId);
-  }
-
-  private async masterDocuments(organizationId: string, vendorId: string): Promise<RfqVendorDocumentDto[]> {
+  /** A vendor's Vendor Master documents. */
+  async masterDocuments(organizationId: string, vendorId: string): Promise<RfqVendorDocumentDto[]> {
     const docs = await this.vendorDocRepo.find({
       where: { organizationId, vendorId, isDeleted: false, isActive: true },
       order: { documentType: 'ASC' },
@@ -305,128 +374,204 @@ export class RfqService implements OnModuleInit {
 
   // ── Reading ──────────────────────────────────────────────────────
 
+  /**
+   * Buyers and readers: one row per RFQ — its latest revision.
+   * Vendors: every revision issued to them, with their own status.
+   */
   async findAll(organizationId: string, query: RfqQueryDto, actor: RfqActor): Promise<RfqListResponseDto> {
-    const { search, status, projectId, vendorId, page = 1, limit = 20, sortBy = 'createdAt', sortOrder = 'DESC' } = query;
+    if (this.access.isVendorAccount(actor)) return this.vendorList(organizationId, query, actor);
+    const { search, status, projectId, page = 1, limit = 20, sortBy = 'createdAt', sortOrder = 'DESC' } = query;
     const qb = this.rfqRepo.createQueryBuilder('rfq')
       .leftJoinAndSelect('rfq.project', 'prj')
       .leftJoinAndSelect('rfq.client', 'cli')
-      .leftJoinAndSelect('rfq.vendor', 'ven')
       .leftJoinAndSelect('rfq.requisitions', 'req')
+      .leftJoinAndSelect('rfq.vendors', 'rv')
       .loadRelationCountAndMap('rfq.itemCount', 'rfq.items')
       .where('rfq.organizationId = :organizationId', { organizationId })
-      .andWhere('rfq.isDeleted = :no', { no: false });
+      .andWhere('rfq.isDeleted = :no', { no: false })
+      .andWhere('rfq.isLatestRevision = :latest', { latest: true });
 
-    if (!actor.isInternal || RFQ_VENDOR_ROLE.includes(actor.role)) {
-      // A vendor sees only the issued RFQs addressed to its own vendor record.
-      qb.andWhere('rfq.status <> :draft', { draft: RfqStatus.DRAFT })
-        .andWhere('(LOWER(ven.createdBy) = :me OR LOWER(ven.email) = :me)', { me: actor.email.toLowerCase() });
-    } else if (!RFQ_READER_ROLES.includes(actor.role)) {
-      qb.andWhere('rfq.createdBy = :me', { me: actor.email });
-    }
+    if (!RFQ_READER_ROLES.includes(actor.role)) qb.andWhere('rfq.createdBy = :me', { me: actor.email });
     if (status) qb.andWhere('rfq.status = :status', { status });
     if (projectId) qb.andWhere('rfq.projectId = :projectId', { projectId });
-    if (vendorId) qb.andWhere('rfq.vendorId = :vendorId', { vendorId });
     const term = search?.trim();
     if (term) {
       const like = `%${term.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`;
-      qb.andWhere(
-        '(LOWER(rfq.rfqNumber) LIKE :like OR LOWER(rfq.code) LIKE :like OR LOWER(rfq.subject) LIKE :like ' +
-        'OR LOWER(prj.code) LIKE :like OR LOWER(prj.projectName) LIKE :like OR LOWER(cli.clientName) LIKE :like ' +
-        'OR LOWER(ven.vendorName) LIKE :like OR LOWER(ven.code) LIKE :like OR LOWER(rfq.trackingId) LIKE :like)',
-        { like },
-      );
+      qb.andWhere(new Brackets((w) => w
+        .where('LOWER(rfq.rfqNumber) LIKE :like', { like })
+        .orWhere('LOWER(rfq.code) LIKE :like')
+        .orWhere('LOWER(rfq.subject) LIKE :like')
+        .orWhere('LOWER(prj.code) LIKE :like')
+        .orWhere('LOWER(prj.projectName) LIKE :like')
+        .orWhere('LOWER(cli.clientName) LIKE :like')
+        .orWhere('LOWER(rfq.trackingId) LIKE :like')
+        .orWhere(`EXISTS (SELECT 1 FROM rfq_vendors srv JOIN vendors sv ON sv.id = srv.vendorId
+          WHERE srv.rfqId = rfq.id AND (LOWER(sv.vendorName) LIKE :like OR LOWER(sv.code) LIKE :like))`)));
     }
-    // Grouped view: one group's RFQs stay together across pages (no vendor yet → last).
-    const groupBy = query.groupBy;
-    const groupColumn = groupBy === 'vendor' ? 'rfq.vendorId' : groupBy === 'project' ? 'rfq.projectId' : null;
-    const groups = groupColumn ? await this.groupTotals(qb, groupColumn) : undefined;
-    if (groupBy === 'vendor') {
-      qb.addSelect('CASE WHEN rfq.vendorId IS NULL THEN 1 ELSE 0 END', 'rfq_no_vendor')
-        .orderBy('rfq_no_vendor', 'ASC').addOrderBy('ven.vendorName', 'ASC').addOrderBy('rfq.vendorId', 'ASC');
-    } else if (groupBy === 'project') {
-      qb.orderBy('prj.code', 'ASC').addOrderBy('rfq.projectId', 'ASC');
-    }
+
+    const groups = query.groupBy === 'project' ? await this.groupTotals(qb, 'rfq.projectId') : undefined;
     const order = sortOrder === 'ASC' ? 'ASC' : 'DESC';
-    if (groupColumn) qb.addOrderBy(SORT_COLUMNS[sortBy] ?? SORT_COLUMNS.createdAt, order);
-    else qb.orderBy(SORT_COLUMNS[sortBy] ?? SORT_COLUMNS.createdAt, order);
+    if (groups) {
+      qb.orderBy('prj.code', 'ASC').addOrderBy('rfq.projectId', 'ASC').addOrderBy(SORT_COLUMNS[sortBy] ?? SORT_COLUMNS.createdAt, order);
+    } else {
+      qb.orderBy(SORT_COLUMNS[sortBy] ?? SORT_COLUMNS.createdAt, order);
+    }
     qb.addOrderBy('req.sequence', 'ASC');
 
     const [rows, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
     const shortDescriptions = await this.mrShortDescriptions(rows.flatMap((r) => (r.requisitions ?? []).map((q) => q.requisitionId)));
     return {
-      items: rows.map((r) => this.toListItem(r, (r as unknown as { itemCount: number }).itemCount ?? 0, shortDescriptions)),
+      items: rows.map((r) => toListItem(r, (r as unknown as { itemCount: number }).itemCount ?? 0, shortDescriptions)),
       total, page, limit, totalPages: Math.ceil(total / limit),
       ...(groups ? { groups } : {}),
     };
   }
 
-  /** RFQs per vendor / project for the same filters (so a group's heading counts every page). */
+  /** The vendor's list: every issued revision it was invited to (its own row only). */
+  private async vendorList(organizationId: string, query: RfqQueryDto, actor: RfqActor): Promise<RfqListResponseDto> {
+    const { search, page = 1, limit = 20 } = query;
+    const vendorIds = await this.access.vendorIdsOf(organizationId, actor);
+    if (!vendorIds.length) return { items: [], total: 0, page, limit, totalPages: 0 };
+    const qb = this.rfqRepo.createQueryBuilder('rfq')
+      .innerJoinAndSelect('rfq.vendors', 'rv', 'rv.vendorId IN (:...vendorIds) AND rv.status <> :invited', {
+        vendorIds, invited: RfqVendorStatus.INVITED,
+      })
+      .leftJoinAndSelect('rfq.project', 'prj')
+      .leftJoinAndSelect('rfq.client', 'cli')
+      .loadRelationCountAndMap('rfq.itemCount', 'rfq.items')
+      .where('rfq.organizationId = :organizationId', { organizationId })
+      .andWhere('rfq.isDeleted = :no', { no: false })
+      .andWhere('rfq.status <> :draft', { draft: RfqStatus.DRAFT });
+    if (query.vendorStatus) qb.andWhere('rv.status = :vs', { vs: query.vendorStatus });
+    const term = search?.trim();
+    if (term) {
+      const like = `%${term.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`;
+      qb.andWhere('(LOWER(rfq.rfqNumber) LIKE :like OR LOWER(rfq.subject) LIKE :like OR LOWER(prj.projectName) LIKE :like)', { like });
+    }
+    qb.orderBy('rfq.bidClosingDate', 'ASC').addOrderBy('rfq.rfqNumber', 'ASC').addOrderBy('rfq.revisionNo', 'DESC');
+    const [rows, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
+    return {
+      items: rows.map((r) => {
+        const own = r.vendors?.[0];
+        return toListItem(r, (r as unknown as { itemCount: number }).itemCount ?? 0, new Map(), {
+          myStatus: own?.status ?? null, myRfqVendorId: own?.id ?? null,
+        });
+      }),
+      total, page, limit, totalPages: Math.ceil(total / limit),
+    };
+  }
+
+  /** RFQs per project for the same filters (so a group's heading counts every page). */
   private async groupTotals(qb: ReturnType<Repository<Rfq>['createQueryBuilder']>, column: string) {
-    const open = [RfqStatus.DRAFT, ...RFQ_VENDOR_EDITABLE_STATUSES];
     const rows = await qb.clone()
       .select(column, 'k')
       .addSelect('COUNT(DISTINCT rfq.id)', 'total')
       .addSelect('COUNT(DISTINCT CASE WHEN rfq.status IN (:...openStatuses) THEN rfq.id END)', 'open')
-      .setParameter('openStatuses', open)
+      .setParameter('openStatuses', [RfqStatus.DRAFT, RfqStatus.ISSUED])
       .groupBy(column)
       .orderBy()
       .getRawMany<{ k: string | null; total: string; open: string }>();
     return rows.map((r) => ({ key: r.k ?? null, total: Number(r.total), open: Number(r.open) }));
   }
 
-  async findOne(organizationId: string, id: string, actor?: RfqActor): Promise<RfqResponseDto> {
-    const rfq = await this.loadOrThrow(organizationId, id, {
-      project: true, client: true, vendor: { addresses: true }, requisitions: true, items: true, documents: true,
-      otherCharges: true, checklist: true, compliances: true, deviations: true, acknowledgement: true,
+  /** Revision History: every revision of the RFQ that `id` belongs to, newest first. */
+  async revisionHistory(organizationId: string, id: string, actor: RfqActor): Promise<RfqRevisionHistoryDto> {
+    const rfq = await this.loadOrThrow(organizationId, id);
+    if (!this.access.isReader(actor) && !(actor.isInternal && rfq.createdBy === actor.email)) {
+      this.access.assertBuyer(actor);
+    }
+    const master = rfq.masterId ? await this.dataSource.getRepository(RfqMaster).findOne({ where: { id: rfq.masterId } }) : null;
+    const revisions = await this.rfqRepo.find({
+      where: master ? { masterId: master.id, organizationId, isDeleted: false } : { id: rfq.id },
+      relations: { project: true, client: true, requisitions: true, vendors: true },
+      order: { revisionNo: 'DESC' },
     });
-    if (actor) this.assertCanRead(rfq, actor);
-    const history = await this.tracking.eventsFor(organizationId, [WorkflowEntityType.RFQ, WorkflowEntityType.RFQ_APPROVAL], id);
-    return this.toResponse(rfq, history, actor ? this.permissionsFor(rfq, actor) : null);
+    const counts = await this.itemCounts(revisions.map((r) => r.id));
+    const shortDescriptions = await this.mrShortDescriptions(revisions.flatMap((r) => (r.requisitions ?? []).map((q) => q.requisitionId)));
+    const latest = revisions.find((r) => r.isLatestRevision) ?? revisions[0];
+    return {
+      masterId: master?.id ?? rfq.id,
+      rfqNumber: master?.rfqNumber ?? rfq.rfqNumber,
+      code: master?.code ?? rfq.code,
+      latestRevisionId: latest.id,
+      latestRevisionNo: latest.revisionNo,
+      revisions: revisions.map((r) => toListItem(r, counts.get(r.id) ?? 0, shortDescriptions, { revisionCount: revisions.length })),
+      canCreateRevision: this.access.isBuyer(actor) && this.canRevise(latest),
+    };
   }
 
-  /**
-   * The RFQ as a PDF — once it has been issued (a draft is not a document yet).
-   * Whoever can open the RFQ can download it: the buyer, readers, and the vendor
-   * it was issued to.
-   */
+  /** One revision for the signed-in user: the package, the vendors and the responses they may see. */
+  async findOne(organizationId: string, id: string, actor: RfqActor): Promise<RfqResponseDto> {
+    const rfq = await this.rfqRepo.findOne({
+      where: { id, organizationId, isDeleted: false },
+      relations: FULL_RELATIONS,
+      relationLoadStrategy: 'query',
+    });
+    if (!rfq) throw new NotFoundException('RFQ not found');
+    const vendorIds = this.access.isVendorAccount(actor) ? await this.access.vendorIdsOf(organizationId, actor) : [];
+    const own = this.access.ownInvitation(rfq, vendorIds);
+    const viewer = this.access.viewerOf(rfq, actor, own);
+    const visibleVendors = viewer === 'VENDOR' ? [own!] : (rfq.vendors ?? []);
+
+    const internal = viewer !== 'VENDOR';
+    const [revisions, history, shortDescriptions] = await Promise.all([
+      internal ? this.revisionRefs(rfq) : Promise.resolve([]),
+      internal ? this.tracking.eventsFor(organizationId, [WorkflowEntityType.RFQ, WorkflowEntityType.RFQ_APPROVAL], id) : Promise.resolve([]),
+      this.mrShortDescriptions((rfq.requisitions ?? []).map((q) => q.requisitionId)),
+    ]);
+    const latest = revisions[0];
+    return toResponse(rfq, {
+      visibleVendors,
+      shortDescriptions,
+      revisions,
+      latestRevisionId: latest?.id ?? (rfq.isLatestRevision ? rfq.id : null),
+      latestRevisionNo: latest?.revisionNo ?? rfq.revisionNo,
+      history,
+      permissions: this.permissionsFor(rfq, viewer, own, actor),
+    });
+  }
+
+  /** The RFQ revision as a PDF — once issued (a draft is not a document yet). */
   async pdf(organizationId: string, id: string, actor: RfqActor): Promise<{ fileName: string; buffer: Buffer }> {
     const rfq = await this.findOne(organizationId, id, actor);
-    if (rfq.status === RfqStatus.DRAFT) {
-      throw new ConflictException('A draft RFQ cannot be downloaded — issue it first.');
-    }
+    if (rfq.status === RfqStatus.DRAFT) throw new ConflictException('A draft RFQ cannot be downloaded — issue it first.');
     const org = await this.dataSource.getRepository(Organization).findOne({
       where: { id: organizationId }, select: { id: true, organizationName: true },
     });
     const buffer = await this.pdfService.render(rfq, org?.organizationName ?? null);
-    this.logger.log(`RFQ ${rfq.rfqNumber} downloaded as PDF by ${actor.email}`, RfqService.name);
+    this.logger.log(`RFQ ${rfq.rfqNumber} Rev ${rfq.revisionNo} downloaded as PDF by ${actor.email}`, RfqService.name);
     return { fileName: this.pdfService.fileName(rfq), buffer };
   }
 
   // ── Buyer: create / update ───────────────────────────────────────
 
   async create(organizationId: string, dto: CreateRfqDto, actor: RfqActor): Promise<RfqResponseDto> {
-    this.assertBuyer(actor);
+    this.access.assertBuyer(actor);
     const project = await this.assertProject(organizationId, dto.projectId, actor);
     const clientId = dto.clientId !== undefined ? dto.clientId : project.clientId;
     if (clientId) await this.assertClient(organizationId, clientId);
-    if (dto.vendorId) await this.assertVendor(organizationId, dto.vendorId);
+    const vendors = await this.assertVendors(organizationId, dto.vendorIds ?? []);
     this.assertBidClosing(dto.bidClosingDate);
+    this.assertLetter({ vendorCount: vendors.length, bidClosingDate: dto.bidClosingDate ?? null });
+    const materialSource = dto.materialSource ?? RfqItemSource.MATERIAL_REQUISITION;
 
     const requisitions = await this.assertRequisitions(organizationId, dto.requisitionIds ?? [], project.id);
+    this.assertSource(materialSource, requisitions.length, dto.items ?? []);
     const items = await this.resolveItems(organizationId, requisitions, dto.items ?? [], null);
-    const compliances = this.resolveCompliances(dto.compliances ?? [], requisitions);
-    const documents = this.resolveDocuments(dto.documents ?? [], BUYER_DOCUMENT_SECTIONS, requisitions);
+    const compliances = this.resolveCompliances(dto.compliances ?? []);
+    const documents = this.resolveDocuments(dto.documents ?? [], requisitions);
     const defaults = await this.defaults(actor);
 
     const saved = await this.masterCodeService.withGeneratedCode(organizationId, MasterSequenceKey.RFQ, async (code, queryRunner) => {
       const manager = queryRunner.manager;
       const rfqNumber = blank(dto.rfqNumber) ?? code;
-      const revisionNo = dto.revisionNo ?? 0;
-      await this.assertNumberFree(manager, organizationId, rfqNumber, revisionNo, null);
+      await this.assertNumberFree(manager, organizationId, rfqNumber, null);
 
       // The RFQ joins the workflow of the requisition it was raised from.
-      const trackingId = requisitions.find((r) => r.trackingId)?.trackingId
-        ?? this.tracking.generateTrackingId(organizationId);
+      const trackingId = requisitions.find((r) => r.trackingId)?.trackingId ?? this.tracking.generateTrackingId(organizationId);
+      const master = await manager.save(RfqMaster, manager.create(RfqMaster, {
+        organizationId, code, rfqNumber, latestRevisionNo: 0, createdBy: actor.email,
+      }));
 
       const rfq = await manager.save(Rfq, manager.create(Rfq, {
         ...this.textColumns(dto),
@@ -437,7 +582,9 @@ export class RfqService implements OnModuleInit {
         organizationId,
         code,
         rfqNumber,
-        revisionNo,
+        revisionNo: 0,
+        masterId: master.id,
+        isLatestRevision: true,
         issueDate: today(),
         projectId: project.id,
         clientId: clientId ?? null,
@@ -447,26 +594,21 @@ export class RfqService implements OnModuleInit {
         bidClosingDate: dto.bidClosingDate ?? null,
         sealedBid: dto.sealedBid === true,
         ndaScope: dto.ndaScope ?? null,
-        vendorId: dto.vendorId ?? null,
+        materialSource,
         status: RfqStatus.DRAFT,
         trackingId,
         createdBy: actor.email,
         updatedBy: actor.email,
       }));
+      await manager.update(RfqMaster, { id: master.id }, { latestRevisionId: rfq.id });
 
       await this.writeRequisitions(manager, rfq, requisitions);
       await this.writeItems(manager, rfq, items);
-      await this.writeCompliances(manager, rfq, compliances, []);
-      await this.writeDocuments(manager, rfq, documents, BUYER_DOCUMENT_SECTIONS, actor.email);
-      await this.copyRequisitionDeviations(manager, rfq, requisitions);
-      for (const [index, c] of RFQ_DEFAULT_CHECKLIST.entries()) {
-        await manager.save(RfqChecklistItem, manager.create(RfqChecklistItem, {
-          organizationId, rfqId: rfq.id, section: c.section, key: c.key, label: c.label, sequence: index + 1,
-          provided: null, reason: null,
-        }));
-      }
+      await this.writeCompliances(manager, rfq, compliances, requisitions, []);
+      await this.writeDocuments(manager, rfq, documents, actor.email);
+      await this.writeVendors(manager, rfq, vendors);
       await this.record(manager, rfq, actor, WorkflowAction.CREATED, null, RfqStatus.DRAFT, {
-        requisitions: requisitions.map((r) => r.mrNumber),
+        requisitions: requisitions.map((r) => r.mrNumber), vendors: vendors.map((v) => v.vendorName),
       });
       return rfq;
     }).catch((err) => this.rethrow(err, 'create'));
@@ -476,21 +618,23 @@ export class RfqService implements OnModuleInit {
   }
 
   /**
-   * A draft can change entirely. Once issued, only the compliance requirements
-   * can still change (until the RFQ is completed or approved); the vendor's
-   * answers to the items kept are preserved.
+   * The latest revision only. A draft can change entirely (the RFQ number only
+   * on Rev 0). Once issued, only the compliance requirements can still change
+   * (until the revision is completed or approved) — the vendors' answers to
+   * the requirements kept are preserved.
    */
   async update(organizationId: string, id: string, dto: UpdateRfqDto, actor: RfqActor): Promise<RfqResponseDto> {
-    this.assertBuyer(actor);
+    this.access.assertBuyer(actor);
     const rfq = await this.loadOrThrow(organizationId, id, { requisitions: true, compliances: true });
+    this.assertLatest(rfq);
     const draft = rfq.status === RfqStatus.DRAFT;
     if (!draft) {
       const others = Object.keys(dto).filter((k) => k !== 'compliances' && (dto as Record<string, unknown>)[k] !== undefined);
       if (others.length || !RFQ_COMPLIANCE_EDITABLE_STATUSES.includes(rfq.status)) {
         throw new ConflictException(
           RFQ_COMPLIANCE_EDITABLE_STATUSES.includes(rfq.status)
-            ? 'This RFQ has been issued — only its compliance requirements can still change.'
-            : `This RFQ is ${rfq.status.toLowerCase()} and can no longer change.`,
+            ? 'This revision has been issued — only its compliance requirements can still change. Create a New Version to change anything else.'
+            : `This revision is ${rfq.status.toLowerCase()} and can no longer change.`,
         );
       }
     }
@@ -498,35 +642,51 @@ export class RfqService implements OnModuleInit {
     const projectId = dto.projectId ?? rfq.projectId;
     const project = await this.assertProject(organizationId, projectId, actor);
     if (dto.clientId) await this.assertClient(organizationId, dto.clientId);
-    if (dto.vendorId) await this.assertVendor(organizationId, dto.vendorId);
+    const vendors = dto.vendorIds !== undefined ? await this.assertVendors(organizationId, dto.vendorIds) : null;
     if (dto.bidClosingDate !== undefined) this.assertBidClosing(dto.bidClosingDate);
+    if (dto.rfqNumber !== undefined && rfq.revisionNo > 0 && (blank(dto.rfqNumber) ?? rfq.code) !== rfq.rfqNumber) {
+      throw new BadRequestException('The RFQ number stays the same across revisions');
+    }
+
+    if (draft) {
+      this.assertLetter({
+        vendorCount: vendors ? vendors.length : null,
+        bidClosingDate: dto.bidClosingDate !== undefined ? dto.bidClosingDate : undefined,
+        rfqNumber: dto.rfqNumber !== undefined && rfq.revisionNo === 0 ? dto.rfqNumber : undefined,
+      });
+    }
+    const materialSource = dto.materialSource ?? rfq.materialSource ?? RfqItemSource.MATERIAL_REQUISITION;
+    if (dto.materialSource !== undefined && dto.materialSource !== rfq.materialSource && dto.items === undefined) {
+      throw new BadRequestException('Send the price-schedule items together with the new material source');
+    }
 
     const requisitionIds = dto.requisitionIds ?? rfq.requisitions.map((r) => r.requisitionId);
     const requisitions = await this.assertRequisitions(organizationId, requisitionIds, project.id);
+    if (draft && (dto.items !== undefined || dto.requisitionIds !== undefined || dto.materialSource !== undefined)) {
+      this.assertSource(materialSource, requisitions.length, dto.items ?? []);
+    }
+    const except = await this.exclusionFor(organizationId, rfq.id);
     const items = dto.items !== undefined || dto.requisitionIds !== undefined
-      ? await this.resolveItems(organizationId, requisitions, dto.items ?? [], rfq.id)
+      ? await this.resolveItems(organizationId, requisitions, dto.items ?? [], except)
       : null;
-    const compliances = dto.compliances !== undefined ? this.resolveCompliances(dto.compliances, requisitions) : null;
-    const documents = dto.documents !== undefined
-      ? this.resolveDocuments(dto.documents, BUYER_DOCUMENT_SECTIONS, requisitions)
-      : null;
+    const compliances = dto.compliances !== undefined ? this.resolveCompliances(dto.compliances) : null;
+    const documents = dto.documents !== undefined ? this.resolveDocuments(dto.documents, requisitions) : null;
 
     await this.dataSource.transaction(async (manager) => {
       if (draft) {
-        const rfqNumber = dto.rfqNumber !== undefined ? (blank(dto.rfqNumber) ?? rfq.code) : rfq.rfqNumber;
-        const revisionNo = dto.revisionNo ?? rfq.revisionNo;
-        if (rfqNumber !== rfq.rfqNumber || revisionNo !== rfq.revisionNo) {
-          await this.assertNumberFree(manager, organizationId, rfqNumber, revisionNo, rfq.id);
+        const rfqNumber = dto.rfqNumber !== undefined && rfq.revisionNo === 0 ? (blank(dto.rfqNumber) ?? rfq.code) : rfq.rfqNumber;
+        if (rfqNumber !== rfq.rfqNumber) {
+          await this.assertNumberFree(manager, organizationId, rfqNumber, rfq.masterId);
+          if (rfq.masterId) await manager.update(RfqMaster, { id: rfq.masterId }, { rfqNumber });
         }
         Object.assign(rfq, this.textColumns(dto), {
           rfqNumber,
-          revisionNo,
           projectId,
           ...(dto.clientId !== undefined ? { clientId: dto.clientId } : {}),
           ...(dto.bidClosingDate !== undefined ? { bidClosingDate: dto.bidClosingDate } : {}),
           ...(dto.sealedBid !== undefined ? { sealedBid: dto.sealedBid } : {}),
           ...(dto.ndaScope !== undefined ? { ndaScope: dto.ndaScope } : {}),
-          ...(dto.vendorId !== undefined ? { vendorId: dto.vendorId } : {}),
+          materialSource,
         });
       }
       rfq.updatedBy = actor.email;
@@ -536,21 +696,23 @@ export class RfqService implements OnModuleInit {
       if (dto.requisitionIds !== undefined) {
         await manager.delete(RfqRequisition, { rfqId: rfq.id });
         await this.writeRequisitions(manager, rfq, requisitions);
-        // The vendor has not seen a draft: its deviation list restarts from the requisitions.
-        await manager.delete(RfqDeviation, { rfqId: rfq.id });
-        await this.copyRequisitionDeviations(manager, rfq, requisitions);
       }
       if (items) {
         await manager.delete(RfqItem, { rfqId: rfq.id });
         await this.writeItems(manager, rfq, items);
       }
-      if (compliances) {
-        await manager.delete(RfqCompliance, { rfqId: rfq.id });
-        await this.writeCompliances(manager, rfq, compliances, existing ?? []);
-      }
+      if (compliances) await this.writeCompliances(manager, rfq, compliances, requisitions, existing ?? []);
       if (documents) {
-        await manager.delete(RfqDocument, { rfqId: rfq.id, section: In(BUYER_DOCUMENT_SECTIONS as RfqDocumentSection[]) });
-        await this.writeDocuments(manager, rfq, documents, BUYER_DOCUMENT_SECTIONS, actor.email);
+        await manager.createQueryBuilder().delete().from(RfqDocument)
+          .where('rfqId = :rfqId AND rfqVendorId IS NULL AND section IN (:...sections)', {
+            rfqId: rfq.id, sections: BUYER_DOCUMENT_SECTIONS as RfqDocumentSection[],
+          }).execute();
+        await this.writeDocuments(manager, rfq, documents, actor.email);
+      }
+      if (vendors) {
+        // A draft's vendors have not been sent anything: the list is simply replaced.
+        await manager.delete(RfqVendor, { rfqId: rfq.id });
+        await this.writeVendors(manager, rfq, vendors);
       }
       if (!draft) {
         await this.record(manager, rfq, actor, WorkflowAction.UPDATED, rfq.status, rfq.status, { changed: ['compliances'] });
@@ -560,378 +722,342 @@ export class RfqService implements OnModuleInit {
     return this.findOne(organizationId, id, actor);
   }
 
-  /** DRAFT → ISSUED: the vendor is emailed the RFQ with Acknowledge and View buttons. */
+  // ── Revisions ────────────────────────────────────────────────────
+
+  /**
+   * New Version: a draft copy of the latest (issued) revision with the next
+   * revision number — the package, items, compliance requirements, documents
+   * and vendors. The master row is locked while the number is taken, so two
+   * users cannot create the same revision. The older revision stays as it is
+   * (vendors can still answer it) until the new one is issued.
+   */
+  async createRevision(organizationId: string, id: string, actor: RfqActor): Promise<RfqResponseDto> {
+    this.access.assertBuyer(actor);
+    const created = await this.dataSource.transaction(async (manager) => {
+      const source = await manager.findOne(Rfq, { where: { id, organizationId, isDeleted: false } });
+      if (!source) throw new NotFoundException('RFQ not found');
+      if (!source.masterId) throw new ConflictException('This RFQ is still being migrated — try again in a moment.');
+      const master = await manager.findOne(RfqMaster, { where: { id: source.masterId }, lock: { mode: 'pessimistic_write' } });
+      if (!master) throw new NotFoundException('RFQ not found');
+      if (master.latestRevisionId !== source.id) {
+        throw new ConflictException(`A newer revision (Rev ${master.latestRevisionNo}) exists — create the new version from it.`);
+      }
+      if (!this.canRevise(source)) {
+        throw new ConflictException(source.status === RfqStatus.DRAFT
+          ? 'This revision is still a draft — issue it (or edit it) instead of creating a new version.'
+          : `A ${source.status.toLowerCase()} revision cannot be revised.`);
+      }
+
+      const full = await manager.findOne(Rfq, {
+        where: { id: source.id },
+        relations: { requisitions: true, items: true, compliances: true, documents: true, vendors: true },
+        relationLoadStrategy: 'query',
+      });
+      const revisionNo = master.latestRevisionNo + 1;
+      const copied = Object.fromEntries(COPIED_COLUMNS.map((k) => [k, (full as unknown as Record<string, unknown>)[k]]));
+      const next = await manager.save(Rfq, manager.create(Rfq, {
+        ...copied,
+        dguid: uuidv4(),
+        revisionNo,
+        isLatestRevision: true,
+        previousRevisionId: source.id,
+        issueDate: today(),
+        status: RfqStatus.DRAFT,
+        createdBy: actor.email,
+        updatedBy: actor.email,
+      } as Partial<Rfq>));
+
+      for (const r of full!.requisitions ?? []) {
+        await manager.save(RfqRequisition, manager.create(RfqRequisition, {
+          organizationId, rfqId: next.id, requisitionId: r.requisitionId, mrNumber: r.mrNumber, sequence: r.sequence,
+        }));
+      }
+      for (const i of full!.items ?? []) {
+        const { id: _id, rfqId: _rid, rfq: _rfq, createdAt: _c, updatedAt: _u, ...item } = i;
+        await manager.save(RfqItem, manager.create(RfqItem, {
+          ...item, rfqId: next.id, unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null,
+          deliveryDuration: null, remarks: null,
+        }));
+      }
+      for (const c of (full!.compliances ?? []).sort((a, b) => a.sequence - b.sequence)) {
+        await manager.save(RfqCompliance, manager.create(RfqCompliance, {
+          organizationId, rfqId: next.id, sequence: c.sequence, requirement: c.requirement,
+          sourceComplianceId: c.sourceComplianceId, sourceRequisitionId: c.sourceRequisitionId, sourceMrNumber: c.sourceMrNumber,
+          vendorResponse: null, compliant: null, remarks: null,
+        }));
+      }
+      for (const d of (full!.documents ?? []).filter((x) => !x.rfqVendorId && BUYER_DOCUMENT_SECTIONS.includes(x.section))) {
+        const { id: _id, rfqId: _rid, rfq: _rfq, uploadedAt: _u, ...doc } = d;
+        await manager.save(RfqDocument, manager.create(RfqDocument, { ...doc, rfqId: next.id }));
+      }
+      for (const v of (full!.vendors ?? []).sort((a, b) => a.sequence - b.sequence)) {
+        await manager.save(RfqVendor, manager.create(RfqVendor, {
+          organizationId, rfqId: next.id, vendorId: v.vendorId, sequence: v.sequence,
+          status: RfqVendorStatus.INVITED, emailStatus: RfqEmailStatus.NOT_SENT,
+        }));
+      }
+
+      await manager.update(Rfq, { id: source.id }, { isLatestRevision: false });
+      await manager.update(RfqMaster, { id: master.id }, { latestRevisionId: next.id, latestRevisionNo: revisionNo });
+      await this.record(manager, next, actor, WorkflowAction.REVISED, null, RfqStatus.DRAFT, {
+        fromRevisionNo: source.revisionNo, revisionNo,
+      });
+      return next;
+    }).catch((err) => this.rethrow(err, 'create a new version of'));
+
+    this.logger.log(`RFQ ${created.rfqNumber} Rev ${created.revisionNo} created by ${actor.email}`, RfqService.name);
+    return this.findOne(organizationId, created.id, actor);
+  }
+
+  // ── Issue & vendor emails ────────────────────────────────────────
+
+  /**
+   * DRAFT → ISSUED: every selected vendor is emailed separately (the others'
+   * addresses never shown) with Acknowledge and View buttons. Each vendor's
+   * checklist (and the requisitions' deviations as its starting technical
+   * deviations) is prepared. Older revisions of the RFQ become SUPERSEDED.
+   */
   async issue(organizationId: string, id: string, actor: RfqActor): Promise<RfqResponseDto> {
-    this.assertBuyer(actor);
-    const rfq = await this.loadOrThrow(organizationId, id, { vendor: true, items: true, requisitions: true, documents: true });
-    if (rfq.status !== RfqStatus.DRAFT) throw new ConflictException('Only a draft RFQ can be issued');
+    this.access.assertBuyer(actor);
+    const rfq = await this.rfqRepo.findOne({
+      where: { id, organizationId, isDeleted: false },
+      relations: { vendors: { vendor: true }, items: true, requisitions: true },
+      relationLoadStrategy: 'query',
+    });
+    if (!rfq) throw new NotFoundException('RFQ not found');
+    this.assertLatest(rfq);
+    if (rfq.status !== RfqStatus.DRAFT) throw new ConflictException('Only a draft revision can be issued');
 
     const issues = this.issueBlockers(rfq);
     if (issues.length) throw new BadRequestException(`Before issuing the RFQ, ${issues.join('; ')}.`);
+    let reservations: Array<Record<string, unknown>> = [];
 
+    const now = new Date();
     const fromStatus = rfq.status;
+    const requisitionLines = (rfq.items ?? []).filter((i) => i.requisitionItemId);
     await this.dataSource.transaction(async (manager) => {
-      await manager.update(Rfq, { id: rfq.id }, {
-        status: RfqStatus.ISSUED, issueDate: today(), issuedAt: new Date(), issuedBy: actor.email, updatedBy: actor.email,
+      // Reserve the requisition quantities first: the lines are locked, so a
+      // concurrent issue of another RFQ waits and then sees this reservation.
+      const allocations = await this.allocation.reserve(manager, organizationId, requisitionLines.map((i) => ({
+        requisitionItemId: i.requisitionItemId!,
+        quantity: Number(i.rfqQuantity),
+        label: `${i.mrNumber} line ${i.lineNumber} (${i.itemCode})`,
+      })), { rfqId: rfq.id, masterId: rfq.masterId });
+      reservations = requisitionLines.map((i) => {
+        const a = allocations.get(i.requisitionItemId!);
+        return {
+          mrNumber: i.mrNumber, requisitionItemId: i.requisitionItemId, itemCode: i.itemCode, reserved: Number(i.rfqQuantity),
+          balanceBefore: a?.balance ?? null, balanceAfter: a ? round(a.balance - Number(i.rfqQuantity), 3) : null,
+        };
       });
+      await manager.update(Rfq, { id: rfq.id }, {
+        status: RfqStatus.ISSUED, issueDate: today(), issuedAt: now, issuedBy: actor.email, updatedBy: actor.email,
+      });
+      const mrDeviations = rfq.requisitions?.length
+        ? await manager.find(MaterialRequisitionDeviation, {
+          where: { requisitionId: In(rfq.requisitions.map((r) => r.requisitionId)) }, order: { sequence: 'ASC' },
+        })
+        : [];
+      for (const v of rfq.vendors) {
+        await manager.update(RfqVendor, { id: v.id }, {
+          status: RfqVendorStatus.ISSUED, issuedAt: now, emailStatus: RfqEmailStatus.PENDING, emailTo: v.vendor.email,
+          emailError: null,
+        });
+        await manager.delete(RfqVendorChecklistItem, { rfqVendorId: v.id });
+        for (const [index, c] of RFQ_DEFAULT_CHECKLIST.entries()) {
+          await manager.save(RfqVendorChecklistItem, manager.create(RfqVendorChecklistItem, {
+            organizationId, rfqVendorId: v.id, section: c.section, key: c.key, label: c.label, sequence: index + 1,
+            provided: null, reason: null,
+          }));
+        }
+        await manager.delete(RfqVendorDeviation, { rfqVendorId: v.id });
+        for (const [index, d] of mrDeviations.entries()) {
+          await manager.save(RfqVendorDeviation, manager.create(RfqVendorDeviation, {
+            organizationId, rfqVendorId: v.id, category: RfqDeviationCategory.TECHNICAL, sequence: index + 1,
+            sourceDeviationId: d.id, clauseNo: d.clauseNo, rfqRequirement: d.rfqRequirement,
+            vendorDeviation: !!d.vendorDeviation, justification: d.justification ?? null,
+          }));
+        }
+      }
+      // Older revisions become read-only history (their responses with them).
+      if (rfq.masterId) {
+        await manager.createQueryBuilder().update(Rfq)
+          .set({ status: RfqStatus.SUPERSEDED, supersededAt: now, isLatestRevision: false })
+          .where('masterId = :masterId AND id <> :id AND is_deleted = 0', { masterId: rfq.masterId, id: rfq.id })
+          .andWhere('status NOT IN (:...closed)', { closed: [RfqStatus.CANCELLED, RfqStatus.SUPERSEDED, RfqStatus.DRAFT] })
+          .execute();
+      }
       rfq.status = RfqStatus.ISSUED;
       await this.record(manager, rfq, actor, WorkflowAction.ISSUED, fromStatus, RfqStatus.ISSUED, {
-        vendorId: rfq.vendorId, emailedTo: [rfq.vendor!.email],
+        revisionNo: rfq.revisionNo, vendors: rfq.vendors.map((v) => v.vendor.vendorName),
+        // Audit of the quantity allocation (this revision's reservation replaces any older revision's).
+        reservations,
+        materialMasterLines: (rfq.items ?? []).filter((i) => !i.requisitionItemId).length,
       });
-    });
-    this.logger.log(`RFQ ${rfq.rfqNumber} issued to ${rfq.vendor!.vendorName} by ${actor.email}`, RfqService.name);
+    }).catch((err) => this.rethrow(err, 'issue'));
 
-    const full = await this.findOne(organizationId, id, actor);
-    void this.notifier.issued(full, rfq.organizationId, actor).catch(() => undefined);
-    return full;
+    this.logger.log(`RFQ ${rfq.rfqNumber} Rev ${rfq.revisionNo} issued to ${rfq.vendors.length} vendor(s) by ${actor.email}`, RfqService.name);
+    // Emails go out one by one after the response; each vendor's delivery is tracked on its row.
+    void this.deliverVendorEmails(organizationId, rfq.id, actor).catch((err) =>
+      this.logger.error(`RFQ ${rfq.rfqNumber}: sending vendor emails failed: ${err instanceof Error ? err.message : String(err)}`,
+        err instanceof Error ? err.stack : String(err)));
+    return this.findOne(organizationId, id, actor);
   }
 
   /**
-   * What must be in place before a draft is issued: the vendor (with an email),
-   * the bid closing date, the subject, at least one material requisition and
-   * one priced line, and the required documents — terms and conditions, the
-   * non-disclosure agreement when one is asked for, and the technical
-   * specification (uploaded or selected from the requisitions).
+   * What must be in place before a draft is issued. Documents are optional.
    */
   issueBlockers(rfq: Rfq): string[] {
     const issues: string[] = [];
-    const docs = (section: RfqDocumentSection) => (rfq.documents ?? []).some((d) => d.section === section);
-    if (!rfq.vendorId || !rfq.vendor) issues.push('choose the vendor');
-    else if (!rfq.vendor.email) issues.push(`add an email address to vendor ${rfq.vendor.vendorName}`);
+    const vendors = rfq.vendors ?? [];
+    if (!vendors.length) issues.push('select at least one vendor');
+    for (const v of vendors) {
+      if (!v.vendor?.email) issues.push(`add an email address to vendor ${v.vendor?.vendorName ?? ''}`.trim());
+      else if (v.vendor.vendorStatus !== VendorStatus.ACTIVE) issues.push(`vendor ${v.vendor.vendorName} is no longer active`);
+    }
+    if (!rfq.ndaScope) issues.push('choose the type of bid');
     if (!rfq.bidClosingDate) issues.push('set the bid closing date');
-    else if (rfq.bidClosingDate < today()) issues.push('move the bid closing date to today or later');
+    else if (String(rfq.bidClosingDate).slice(0, 10) < today()) issues.push('move the bid closing date to today or later');
     if (!blank(rfq.subject)) issues.push('enter the subject');
-    if (!rfq.requisitions?.length) issues.push('select at least one material requisition');
     if (!rfq.items?.length) issues.push('add at least one item to the price schedule');
-    if (!docs(RfqDocumentSection.TERMS_AND_CONDITIONS)) issues.push('attach the terms and conditions');
-    if (rfq.ndaScope && !docs(RfqDocumentSection.NON_DISCLOSURE_AGREEMENT)) issues.push('attach the non-disclosure agreement');
-    if (!docs(RfqDocumentSection.TECHNICAL_SPECIFICATION)) issues.push('attach or select the technical specification documents');
     return issues;
   }
 
-  /** Buyer: complete, approve or cancel (RFQ_STATUS_TRANSITIONS). */
+  /**
+   * Sends the RFQ email to each vendor still PENDING (or to `onlyRfqVendorId`),
+   * one by one. A failure is recorded on that vendor's row and never stops the others.
+   */
+  async deliverVendorEmails(organizationId: string, rfqId: string, actor: RfqActor, onlyRfqVendorId?: string): Promise<void> {
+    const rfq = await this.rfqRepo.findOne({
+      where: { id: rfqId, organizationId },
+      relations: { project: true, client: true, requisitions: true, items: true, vendors: { vendor: { addresses: true } } },
+      relationLoadStrategy: 'query',
+    });
+    if (!rfq) return;
+    const response = toResponse(rfq, {
+      visibleVendors: [], shortDescriptions: new Map(), revisions: [], latestRevisionId: null,
+      latestRevisionNo: rfq.revisionNo, history: [], permissions: null,
+    });
+    const targets = rfq.vendors.filter((v) => (onlyRfqVendorId ? v.id === onlyRfqVendorId : v.emailStatus === RfqEmailStatus.PENDING));
+    for (const v of targets) {
+      const entry = toVendorEntry(v);
+      const result = await this.notifier.issued(response, entry, organizationId, { userId: actor.userId, email: actor.email });
+      await this.rfqVendorRepo.update({ id: v.id }, {
+        emailStatus: result.sent ? RfqEmailStatus.SENT : RfqEmailStatus.FAILED,
+        emailTo: entry.vendorEmail,
+        emailAttempts: (v.emailAttempts ?? 0) + 1,
+        emailLastAttemptAt: new Date(),
+        emailSentAt: result.sent ? new Date() : v.emailSentAt,
+        emailError: result.sent ? null : (result.error ?? 'The email could not be sent').slice(0, 1000),
+      });
+    }
+  }
+
+  /** Sends the RFQ email to one vendor again (e.g. after a failure, or a corrected address). */
+  async resendVendorEmail(organizationId: string, id: string, rfqVendorId: string, actor: RfqActor): Promise<RfqVendorEntryDto> {
+    this.access.assertBuyer(actor);
+    const rfq = await this.loadOrThrow(organizationId, id, { vendors: { vendor: true } });
+    if (rfq.status !== RfqStatus.ISSUED) throw new ConflictException('Only an issued revision can be sent again');
+    const v = rfq.vendors.find((x) => x.id === rfqVendorId);
+    if (!v) throw new NotFoundException('This vendor is not on the RFQ');
+    if (!v.vendor?.email) throw new BadRequestException(`Vendor ${v.vendor?.vendorName ?? ''} has no email address in the Vendor Master`);
+    await this.rfqVendorRepo.update({ id: v.id }, { emailStatus: RfqEmailStatus.PENDING });
+    await this.deliverVendorEmails(organizationId, rfq.id, actor, v.id);
+    const fresh = await this.rfqVendorRepo.findOne({
+      where: { id: v.id }, relations: { vendor: { addresses: true }, quotes: true, otherCharges: true },
+    });
+    return toVendorEntry(fresh!);
+  }
+
+  // ── Status & delete ──────────────────────────────────────────────
+
+  /** Buyer: complete, approve or cancel the latest revision (RFQ_STATUS_TRANSITIONS). */
   async changeStatus(organizationId: string, id: string, dto: UpdateRfqStatusDto, actor: RfqActor): Promise<RfqResponseDto> {
-    this.assertBuyer(actor);
+    this.access.assertBuyer(actor);
     const rfq = await this.loadOrThrow(organizationId, id);
+    this.assertLatest(rfq);
     if (!RFQ_STATUS_TRANSITIONS[rfq.status].includes(dto.status)) {
       throw new ConflictException(`An RFQ that is ${rfq.status.toLowerCase()} cannot be moved to ${dto.status.toLowerCase()}.`);
     }
     const fromStatus = rfq.status;
+    // Cancelling an issued revision releases its reservation on the requisition lines.
+    const releases = dto.status === RfqStatus.CANCELLED && RFQ_RESERVING_STATUSES.includes(fromStatus)
+      ? (await this.itemRepo.find({ where: { rfqId: rfq.id } }))
+        .filter((i) => i.requisitionItemId)
+        .map((i) => ({ mrNumber: i.mrNumber, requisitionItemId: i.requisitionItemId, itemCode: i.itemCode, released: Number(i.rfqQuantity) }))
+      : null;
     await this.dataSource.transaction(async (manager) => {
       await manager.update(Rfq, { id: rfq.id }, { status: dto.status, updatedBy: actor.email });
       rfq.status = dto.status;
-      await this.record(manager, rfq, actor, WorkflowAction.STATUS_CHANGED, fromStatus, dto.status, null);
+      await this.record(manager, rfq, actor, WorkflowAction.STATUS_CHANGED, fromStatus, dto.status, releases ? { releases } : null);
     });
     return this.findOne(organizationId, id, actor);
   }
 
-  /** Only a draft can be deleted (soft delete). */
+  /**
+   * Only a draft can be deleted (soft delete). Deleting a draft New Version
+   * makes the revision it was made from the latest again; deleting Rev 0
+   * removes the RFQ.
+   */
   async remove(organizationId: string, id: string, actor: RfqActor): Promise<void> {
-    this.assertBuyer(actor);
+    this.access.assertBuyer(actor);
     const rfq = await this.loadOrThrow(organizationId, id);
     if (rfq.status !== RfqStatus.DRAFT) throw new ConflictException('Only a draft RFQ can be deleted — cancel it instead.');
+    this.assertLatest(rfq);
     await this.dataSource.transaction(async (manager) => {
-      await manager.update(Rfq, { id: rfq.id }, { isDeleted: true, deletedAt: new Date(), deletedBy: actor.email });
-      await this.record(manager, rfq, actor, WorkflowAction.DELETED, rfq.status, 'DELETED', null);
-    });
-  }
-
-  // ── Vendor: the quotation ────────────────────────────────────────
-
-  /**
-   * The vendor's parts: prices, other charges, checklist, compliance answers,
-   * deviations and qualification documents. Editable while the RFQ is issued,
-   * acknowledged or quoted (until completed / approved). `submit` marks it
-   * QUOTED once everything required is filled.
-   */
-  async saveVendorResponse(organizationId: string, id: string, dto: RfqVendorResponseDto, actor: RfqActor): Promise<RfqResponseDto> {
-    const rfq = await this.loadOrThrow(organizationId, id, {
-      vendor: true, items: true, checklist: true, compliances: true, requisitions: true,
-    });
-    if (!this.isVendorOf(rfq, actor)) throw new ForbiddenException('Only the vendor this RFQ was issued to can answer it');
-    if (rfq.status === RfqStatus.ISSUED) {
-      throw new ConflictException('Acknowledge this RFQ (RFQ Acknowledgement Form) before preparing your response.');
-    }
-    if (!RFQ_VENDOR_EDITABLE_STATUSES.includes(rfq.status)) {
-      throw new ConflictException(`This RFQ is ${rfq.status.toLowerCase()} — the response can no longer change.`);
-    }
-
-    const items = new Map(rfq.items.map((i) => [i.id, i]));
-    for (const p of dto.items ?? []) {
-      const item = items.get(p.id);
-      if (!item) throw new BadRequestException('A priced item does not belong to this RFQ');
-      if (p.unitPrice !== undefined) item.unitPrice = p.unitPrice;
-      if (p.exchangeRate !== undefined) item.exchangeRate = p.exchangeRate;
-      if (p.deliveryDuration !== undefined) item.deliveryDuration = blank(p.deliveryDuration);
-      if (p.remarks !== undefined) item.remarks = blank(p.remarks);
-      item.totalPrice = item.unitPrice != null ? round(item.unitPrice * item.rfqQuantity, 4) : null;
-      item.totalPriceUsd = item.totalPrice != null && item.exchangeRate != null ? round(item.totalPrice * item.exchangeRate, 4) : null;
-    }
-
-    const checklist = new Map(rfq.checklist.map((c) => [c.key, c]));
-    for (const a of dto.checklist ?? []) {
-      const line = checklist.get(a.key);
-      if (!line) throw new BadRequestException(`Unknown checklist item ${a.key}`);
-      if (a.provided !== undefined) line.provided = a.provided;
-      if (a.reason !== undefined) line.reason = blank(a.reason);
-      if (line.provided === false && !line.reason) {
-        throw new BadRequestException(`Checklist — ${line.label}: give the reason it is not provided`);
-      }
-    }
-
-    const compliances = new Map(rfq.compliances.map((c) => [c.id, c]));
-    for (const a of dto.compliances ?? []) {
-      const c = compliances.get(a.id);
-      if (!c) throw new BadRequestException('A compliance answer does not belong to this RFQ');
-      if (a.vendorResponse !== undefined) c.vendorResponse = blank(a.vendorResponse);
-      if (a.compliant !== undefined) c.compliant = a.compliant;
-      if (a.remarks !== undefined) c.remarks = blank(a.remarks);
-      if (c.compliant === false && !c.remarks) {
-        throw new BadRequestException(`Compliance item ${c.sequence}: say why it is not compliant in the remarks`);
-      }
-    }
-
-    const deviations = dto.deviations !== undefined ? this.resolveDeviations(dto.deviations) : null;
-    const qualification = dto.qualificationDocuments !== undefined
-      ? this.resolveDocuments(dto.qualificationDocuments, [RfqDocumentSection.VENDOR_QUALIFICATION], [])
-      : null;
-    if (qualification?.some((d) => d.vendorDocumentId)) {
-      const ids = qualification.map((d) => d.vendorDocumentId).filter((v): v is string => !!v);
-      const own = await this.vendorDocRepo.count({ where: { id: In(ids), vendorId: rfq.vendorId ?? '', isDeleted: false } });
-      if (own !== new Set(ids).size) throw new BadRequestException('A chosen document is not one of your Vendor Master documents');
-    }
-
-    const currency = dto.quotedCurrency !== undefined ? (dto.quotedCurrency || null) : rfq.quotedCurrency;
-    if (dto.submit) {
-      const missing: string[] = [];
-      if (!currency) missing.push('the quoted currency');
-      const unpriced = rfq.items.filter((i) => i.unitPrice == null).length;
-      if (unpriced) missing.push(`the unit price of ${unpriced} item${unpriced === 1 ? '' : 's'}`);
-      const unchecked = rfq.checklist.filter((c) => c.provided == null).length;
-      if (unchecked) missing.push(`${unchecked} checklist answer${unchecked === 1 ? '' : 's'}`);
-      const unanswered = rfq.compliances.filter((c) => c.compliant == null).length;
-      if (unanswered) missing.push(`${unanswered} compliance answer${unanswered === 1 ? '' : 's'}`);
-      if (missing.length) throw new BadRequestException(`Before submitting the quotation, fill ${missing.join(', ')}.`);
-    }
-
-    const fromStatus = rfq.status;
-    await this.dataSource.transaction(async (manager) => {
-      await manager.save(RfqItem, rfq.items);
-      await manager.save(RfqChecklistItem, rfq.checklist);
-      await manager.save(RfqCompliance, rfq.compliances);
-      if (dto.otherCharges !== undefined) {
-        await manager.delete(RfqOtherCharge, { rfqId: rfq.id });
-        for (const [index, c] of dto.otherCharges.entries()) {
-          await manager.save(RfqOtherCharge, manager.create(RfqOtherCharge, {
-            organizationId, rfqId: rfq.id, sequence: index + 1, title: c.title.trim(), amount: c.amount,
-          }));
+      await manager.update(Rfq, { id: rfq.id }, { isDeleted: true, deletedAt: new Date(), deletedBy: actor.email, isLatestRevision: false });
+      if (rfq.masterId) {
+        const previous = rfq.previousRevisionId
+          ? await manager.findOne(Rfq, { where: { id: rfq.previousRevisionId, isDeleted: false } })
+          : null;
+        if (previous) {
+          await manager.update(Rfq, { id: previous.id }, { isLatestRevision: true });
+          await manager.update(RfqMaster, { id: rfq.masterId }, { latestRevisionId: previous.id, latestRevisionNo: previous.revisionNo });
+        } else {
+          await manager.update(RfqMaster, { id: rfq.masterId }, { isDeleted: true, latestRevisionId: null });
         }
       }
-      if (deviations) {
-        await manager.delete(RfqDeviation, { rfqId: rfq.id });
-        for (const d of deviations) {
-          await manager.save(RfqDeviation, manager.create(RfqDeviation, { ...d, organizationId, rfqId: rfq.id }));
-        }
-      }
-      if (qualification) {
-        // The buyer's qualification documents stay; the vendor replaces only its own.
-        await manager.delete(RfqDocument, { rfqId: rfq.id, section: RfqDocumentSection.VENDOR_QUALIFICATION, uploadedBy: actor.email });
-        await this.writeDocuments(manager, rfq, qualification, [RfqDocumentSection.VENDOR_QUALIFICATION], actor.email);
-      }
-      const submitted = dto.submit === true;
-      await manager.update(Rfq, { id: rfq.id }, {
-        quotedCurrency: currency,
-        updatedBy: actor.email,
-        ...(submitted ? { status: RfqStatus.QUOTED, quotedAt: new Date(), quotedBy: actor.email } : {}),
-      });
-      if (submitted) {
-        rfq.status = RfqStatus.QUOTED;
-        await this.record(manager, rfq, actor, WorkflowAction.QUOTED, fromStatus, RfqStatus.QUOTED, null);
-      }
-    }).catch((err) => this.rethrow(err, 'save the quotation of'));
-
-    const saved = await this.findOne(organizationId, id, actor);
-    if (dto.submit) {
-      this.logger.log(`RFQ ${saved.rfqNumber}: response submitted by ${actor.email}`, RfqService.name);
-      const buyers = [rfq.createdBy, rfq.issuedBy].filter((e): e is string => !!e);
-      void this.notifier.responseSubmitted(saved, organizationId, buyers, actor, fromStatus === RfqStatus.QUOTED).catch(() => undefined);
-    }
-    return saved;
-  }
-
-  // ── Vendor: RFQ Acknowledgement Form ─────────────────────────────
-
-  /** The form: the RFQ, the vendor's defaults and any acknowledgement already given. */
-  async acknowledgementForm(organizationId: string, id: string, actor: RfqActor): Promise<RfqAcknowledgementFormDto> {
-    const rfq = await this.loadOrThrow(organizationId, id, {
-      vendor: true, project: true, client: true, acknowledgement: true, documents: true,
+      await this.record(manager, rfq, actor, WorkflowAction.DELETED, rfq.status, 'DELETED', { revisionNo: rfq.revisionNo });
     });
-    this.assertCanRead(rfq, actor);
-    const me = await this.userRepo.findOne({ where: { id: actor.userId } });
-    const name = me ? [me.first_name, me.last_name].filter(Boolean).join(' ').trim() : actor.name;
-    return {
-      rfqId: rfq.id,
-      rfqNumber: rfq.rfqNumber,
-      revisionNo: rfq.revisionNo,
-      subject: rfq.subject ?? null,
-      status: rfq.status,
-      issueDate: rfq.issueDate ? String(rfq.issueDate).slice(0, 10) : null,
-      issuedAt: rfq.issuedAt ?? null,
-      bidClosingDate: rfq.bidClosingDate ? String(rfq.bidClosingDate).slice(0, 10) : null,
-      sealedBid: !!rfq.sealedBid,
-      projectCode: rfq.project?.code ?? null,
-      projectName: rfq.project?.projectName ?? null,
-      clientName: rfq.client?.clientName ?? null,
-      buyerName: rfq.contactName ?? null,
-      buyerEmail: rfq.contactEmail ?? null,
-      buyerPhone: rfq.contactPhone ?? null,
-      vendorName: rfq.vendor?.vendorName ?? null,
-      canAcknowledge: this.isVendorOf(rfq, actor) && rfq.status === RfqStatus.ISSUED && !rfq.acknowledgement,
-      defaults: {
-        vendorName: rfq.vendor?.vendorName ?? '',
-        contactPerson: name || actor.email,
-        email: me?.email ?? actor.email,
-        phone: me?.mobile || null,
-      },
-      acknowledgement: rfq.acknowledgement ? this.toAcknowledgement(rfq.acknowledgement, rfq.documents ?? []) : null,
-    };
-  }
-
-  /**
-   * The vendor submits the Acknowledgement Form (once, while the RFQ is issued).
-   * Participating and quoting → ACKNOWLEDGED (the vendor can now respond);
-   * otherwise → DECLINED. The buyer is notified through the workflow step.
-   */
-  async acknowledge(organizationId: string, id: string, dto: RfqAcknowledgementDto, actor: RfqActor): Promise<RfqAcknowledgementFormDto> {
-    const rfq = await this.loadOrThrow(organizationId, id, { vendor: true, acknowledgement: true });
-    if (!this.isVendorOf(rfq, actor)) throw new ForbiddenException('Only the vendor this RFQ was issued to can acknowledge it');
-    if (rfq.acknowledgement) throw new ConflictException('This RFQ has already been acknowledged');
-    if (rfq.status !== RfqStatus.ISSUED) {
-      throw new ConflictException(`This RFQ is ${rfq.status.toLowerCase()} and can no longer be acknowledged`);
-    }
-    if (dto.participate && dto.willSubmitQuotation == null) {
-      throw new BadRequestException('Say whether you will submit a quotation');
-    }
-    const documents = this.resolveDocuments(dto.documents ?? [], [RfqDocumentSection.ACKNOWLEDGEMENT], []);
-    if (!documents.length) throw new BadRequestException('Upload the acknowledgement document');
-
-    const willQuote = dto.participate && dto.willSubmitQuotation === true;
-    const toStatus = willQuote ? RfqStatus.ACKNOWLEDGED : RfqStatus.DECLINED;
-    const fromStatus = rfq.status;
-    await this.dataSource.transaction(async (manager) => {
-      await manager.save(RfqAcknowledgement, manager.create(RfqAcknowledgement, {
-        organizationId,
-        rfqId: rfq.id,
-        participate: dto.participate,
-        willSubmitQuotation: willQuote,
-        vendorName: dto.vendorName.trim(),
-        contactPerson: dto.contactPerson.trim(),
-        email: dto.email.trim(),
-        phone: blank(dto.phone),
-        acknowledgedBy: actor.email,
-        acknowledgedAt: new Date(),
-      }));
-      await this.writeDocuments(manager, rfq, documents, [RfqDocumentSection.ACKNOWLEDGEMENT], actor.email);
-      await manager.update(Rfq, { id: rfq.id }, { status: toStatus, updatedBy: actor.email });
-      rfq.status = toStatus;
-      await this.record(manager, rfq, actor, willQuote ? WorkflowAction.ACKNOWLEDGED : WorkflowAction.DECLINED, fromStatus, toStatus, {
-        participate: dto.participate, willSubmitQuotation: willQuote,
-      });
-    }).catch((err) => this.rethrow(err, 'acknowledge'));
-    this.logger.log(`RFQ ${rfq.rfqNumber} ${willQuote ? 'acknowledged' : 'declined'} by ${actor.email}`, RfqService.name);
-    return this.acknowledgementForm(organizationId, id, actor);
-  }
-
-  /** The signed-in vendor's RFQs by stage (its menu shows once it has acknowledged one). */
-  async vendorSummary(organizationId: string, actor: RfqActor): Promise<RfqVendorSummaryDto> {
-    const rows = await this.rfqRepo.createQueryBuilder('rfq')
-      .innerJoin('rfq.vendor', 'ven')
-      .select('rfq.status', 'status')
-      .addSelect('COUNT(*)', 'n')
-      .where('rfq.organizationId = :organizationId', { organizationId })
-      .andWhere('rfq.isDeleted = :no', { no: false })
-      .andWhere('rfq.status <> :draft', { draft: RfqStatus.DRAFT })
-      .andWhere('(LOWER(ven.createdBy) = :me OR LOWER(ven.email) = :me)', { me: actor.email.toLowerCase() })
-      .groupBy('rfq.status')
-      .getRawMany<{ status: RfqStatus; n: string }>();
-    const count = (...s: RfqStatus[]) => rows.filter((r) => s.includes(r.status)).reduce((t, r) => t + Number(r.n), 0);
-    return {
-      awaitingAcknowledgement: count(RfqStatus.ISSUED),
-      acknowledged: count(RfqStatus.ACKNOWLEDGED),
-      responded: count(RfqStatus.QUOTED),
-      acknowledgedTotal: count(RfqStatus.ACKNOWLEDGED, RfqStatus.DECLINED, RfqStatus.QUOTED, RfqStatus.COMPLETED, RfqStatus.APPROVED),
-      total: rows.reduce((t, r) => t + Number(r.n), 0),
-    };
-  }
-
-  private toAcknowledgement(a: RfqAcknowledgement, docs: RfqDocument[]): RfqAcknowledgementResponseDto {
-    return {
-      id: a.id,
-      participate: a.participate,
-      willSubmitQuotation: a.willSubmitQuotation,
-      vendorName: a.vendorName,
-      contactPerson: a.contactPerson,
-      email: a.email,
-      phone: a.phone ?? null,
-      acknowledgedBy: a.acknowledgedBy,
-      acknowledgedAt: a.acknowledgedAt,
-      documents: docs.filter((d) => d.section === RfqDocumentSection.ACKNOWLEDGEMENT).map((d) => this.toDocument(d)),
-    };
-  }
-
-  private toDocument(d: RfqDocument): RfqDocumentResponseDto {
-    return {
-      id: d.id, section: d.section, documentName: d.documentName, documentUrl: d.documentUrl, fileName: d.fileName ?? null,
-      mimeType: d.mimeType ?? null, fileSizeBytes: d.fileSizeBytes ?? null, sourceRequisitionId: d.sourceRequisitionId ?? null,
-      sourceDocumentId: d.sourceDocumentId ?? null, sourceMrNumber: d.sourceMrNumber ?? null,
-      vendorDocumentId: d.vendorDocumentId ?? null, uploadedBy: d.uploadedBy ?? null, uploadedAt: d.uploadedAt,
-    };
   }
 
   // ── Access ───────────────────────────────────────────────────────
 
-  isBuyer(actor: RfqActor): boolean {
-    return actor.isInternal && RFQ_BUYER_ROLES.includes(actor.role);
-  }
-
-  /** The vendor-side account of the vendor the RFQ is addressed to (it created, or owns the email of, the vendor). */
-  isVendorOf(rfq: Rfq, actor: RfqActor): boolean {
-    // An internal user without a vendor role is never the vendor — even if they created the vendor record.
-    if (actor.isInternal && !RFQ_VENDOR_ROLE.includes(actor.role)) return false;
-    const me = actor.email.toLowerCase();
-    const v = rfq.vendor;
-    return !!v && [v.createdBy, v.email].some((e) => (e ?? '').toLowerCase() === me);
-  }
-
-  assertCanRead(rfq: Rfq, actor: RfqActor): void {
-    if (this.isVendorOf(rfq, actor)) {
-      if (rfq.status === RfqStatus.DRAFT) throw new NotFoundException('RFQ not found');
-      return;
-    }
-    if (actor.isInternal && (RFQ_READER_ROLES.includes(actor.role) || rfq.createdBy === actor.email)) return;
-    throw new ForbiddenException('You do not have access to this RFQ');
-  }
-
-  permissionsFor(rfq: Rfq, actor: RfqActor): RfqPermissionsDto {
-    const vendor = this.isVendorOf(rfq, actor);
-    const buyer = !vendor && this.isBuyer(actor);
+  permissionsFor(rfq: Rfq, viewer: RfqViewer, own: RfqVendor | null, actor: RfqActor): RfqPermissionsDto {
+    const latest = rfq.isLatestRevision !== false;
+    const buyer = viewer === 'BUYER';
+    const vendor = viewer === 'VENDOR' && !!own;
+    const open = rfq.status === RfqStatus.ISSUED;
     return {
-      viewer: vendor ? 'VENDOR' : buyer ? 'BUYER' : 'READER',
-      canEditBuyer: buyer && rfq.status === RfqStatus.DRAFT,
-      canEditCompliance: buyer && RFQ_COMPLIANCE_EDITABLE_STATUSES.includes(rfq.status),
-      canEditVendor: vendor && RFQ_VENDOR_EDITABLE_STATUSES.includes(rfq.status),
-      canIssue: buyer && rfq.status === RfqStatus.DRAFT,
-      allowedStatuses: buyer ? [...RFQ_STATUS_TRANSITIONS[rfq.status]] : [],
-      canDelete: buyer && rfq.status === RfqStatus.DRAFT,
+      viewer,
+      canEditBuyer: buyer && latest && rfq.status === RfqStatus.DRAFT,
+      canEditCompliance: buyer && latest && RFQ_COMPLIANCE_EDITABLE_STATUSES.includes(rfq.status),
+      canEditVendor: vendor && open && [RfqVendorStatus.ACKNOWLEDGED, RfqVendorStatus.RESPONDED].includes(own!.status),
+      canAcknowledge: vendor && open && own!.status === RfqVendorStatus.ISSUED,
+      canIssue: buyer && latest && rfq.status === RfqStatus.DRAFT,
+      canCreateRevision: buyer && this.canRevise(rfq),
+      canShare: buyer && rfq.status !== RfqStatus.DRAFT,
+      canResendEmail: buyer && open,
+      allowedStatuses: buyer && latest ? [...RFQ_STATUS_TRANSITIONS[rfq.status]] : [],
+      canDelete: buyer && latest && rfq.status === RfqStatus.DRAFT,
       viewerEmail: actor.email,
+      rfqVendorId: vendor ? own!.id : null,
     };
   }
 
-  private assertBuyer(actor: RfqActor): void {
-    if (!this.isBuyer(actor)) throw new ForbiddenException('Only a company buyer can do this');
+  /** New Version is possible on the latest revision once it has been issued (not while a draft, not when superseded). */
+  private canRevise(rfq: Rfq): boolean {
+    return rfq.isLatestRevision !== false && !!rfq.masterId
+      && ![RfqStatus.DRAFT, RfqStatus.SUPERSEDED].includes(rfq.status);
   }
 
-  private viewerOf(actor: RfqActor) {
+  private assertLatest(rfq: Rfq): void {
+    if (rfq.isLatestRevision === false) {
+      throw new ConflictException(`Rev ${rfq.revisionNo} is an older revision and is read-only — open the latest revision.`);
+    }
+  }
+
+  private projectViewer(actor: RfqActor) {
     return { userId: actor.userId, email: actor.email, role: actor.role };
   }
 
@@ -940,7 +1066,7 @@ export class RfqService implements OnModuleInit {
   private async assertProject(organizationId: string, projectId: string, actor: RfqActor): Promise<Project> {
     const project = await this.projectRepo.findOne({ where: { id: projectId, organizationId, isDeleted: false } });
     if (!project) throw new BadRequestException('Selected project was not found');
-    if (this.projectAccess && !(await this.projectAccess.canSee(organizationId, project, this.viewerOf(actor)))) {
+    if (this.projectAccess && !(await this.projectAccess.canSee(organizationId, project, this.projectViewer(actor)))) {
       throw new BadRequestException('Selected project was not found');
     }
     return project;
@@ -951,26 +1077,69 @@ export class RfqService implements OnModuleInit {
     if (!client) throw new BadRequestException('Selected client was not found');
   }
 
-  private async assertVendor(organizationId: string, vendorId: string, mustBeActive = true): Promise<Vendor> {
-    const vendor = await this.vendorRepo.findOne({ where: { id: vendorId, organizationId, isDeleted: false } });
-    if (!vendor) throw new BadRequestException('Selected vendor was not found');
-    if (mustBeActive && vendor.vendorStatus !== VendorStatus.ACTIVE) {
-      throw new BadRequestException(`Vendor ${vendor.vendorName} is not active and cannot receive an RFQ`);
+  /** Active vendors, in the order given, each once. */
+  private async assertVendors(organizationId: string, ids: string[]): Promise<Vendor[]> {
+    if (new Set(ids).size !== ids.length) throw new BadRequestException('A vendor is selected twice');
+    if (!ids.length) return [];
+    const rows = await this.vendorRepo.find({ where: { id: In(ids), organizationId, isDeleted: false } });
+    const byId = new Map(rows.map((v) => [v.id, v]));
+    return ids.map((id) => {
+      const v = byId.get(id);
+      if (!v) throw new BadRequestException('A selected vendor was not found');
+      if (v.vendorStatus !== VendorStatus.ACTIVE) {
+        throw new BadRequestException(`Vendor ${v.vendorName} is not active and cannot receive an RFQ`);
+      }
+      return v;
+    });
+  }
+
+  /**
+   * The RFQ Letter's mandatory fields (checked on every draft save, like the
+   * screen's Next button): at least one vendor and a bid closing date; an RFQ
+   * number when one is sent (blank means the generated number). `undefined`
+   * = not being changed.
+   */
+  private assertLetter(v: { vendorCount?: number | null; bidClosingDate?: string | null; rfqNumber?: string | null }): void {
+    const missing: string[] = [];
+    if (v.vendorCount === 0) missing.push('select at least one vendor (To)');
+    if (v.bidClosingDate === null || v.bidClosingDate === '') missing.push('set the bid closing date');
+    if (v.rfqNumber !== undefined && v.rfqNumber !== null && v.rfqNumber.trim() && !RFQ_NUMBER_PATTERN.test(v.rfqNumber.trim())) {
+      missing.push('enter a valid RFQ number');
     }
-    return vendor;
+    if (missing.length) throw new BadRequestException(`RFQ Letter: ${missing.join('; ')}.`);
+  }
+
+  /**
+   * Every line follows the RFQ's material source: requisition lines (from the
+   * selected requisitions) or Material Master lines (no requisition) — never both.
+   */
+  private assertSource(source: RfqItemSource, requisitionCount: number, items: RfqItemDto[]): void {
+    const sourceOf = (it: RfqItemDto) => it.source ?? RfqItemSource.MATERIAL_REQUISITION;
+    if (source === RfqItemSource.MATERIAL_MASTER) {
+      if (requisitionCount) {
+        throw new BadRequestException('The material source is Material Master — remove the material requisitions, or switch the source to Material Requisition');
+      }
+      if (items.some((it) => sourceOf(it) !== RfqItemSource.MATERIAL_MASTER)) {
+        throw new BadRequestException('The material source is Material Master — every price-schedule line must come from the Material Master');
+      }
+    } else if (items.some((it) => sourceOf(it) !== RfqItemSource.MATERIAL_REQUISITION)) {
+      throw new BadRequestException('The material source is Material Requisition — every price-schedule line must come from a selected requisition');
+    }
   }
 
   private assertBidClosing(date: string | null | undefined): void {
     if (date && date < today()) throw new BadRequestException('The bid closing date must be today or later');
   }
 
-  private async assertNumberFree(
-    manager: EntityManager, organizationId: string, rfqNumber: string, revisionNo: number, exceptId: string | null,
-  ): Promise<void> {
-    const taken = await manager.count(Rfq, {
-      where: { organizationId, rfqNumber, revisionNo, isDeleted: false, ...(exceptId ? { id: Not(exceptId) } : {}) },
+  /** RFQ numbers are unique per organization (across RFQs — revisions share theirs). */
+  private async assertNumberFree(manager: EntityManager, organizationId: string, rfqNumber: string, exceptMasterId: string | null): Promise<void> {
+    const taken = await manager.count(RfqMaster, {
+      where: { organizationId, rfqNumber, isDeleted: false, ...(exceptMasterId ? { id: Not(exceptMasterId) } : {}) },
     });
-    if (taken) throw new ConflictException(`RFQ number ${rfqNumber} revision ${revisionNo} is already in use`);
+    const legacy = await manager.count(Rfq, {
+      where: { organizationId, rfqNumber, isDeleted: false, ...(exceptMasterId ? { masterId: Not(exceptMasterId) } : {}) },
+    });
+    if (taken || legacy) throw new ConflictException(`RFQ number ${rfqNumber} is already in use`);
   }
 
   /** Approved requisitions of the RFQ's project, in the order given. */
@@ -991,30 +1160,91 @@ export class RfqService implements OnModuleInit {
     return ordered as MaterialRequisition[];
   }
 
-  /** Price-schedule lines: requisition lines of the chosen requisitions, each within its open quantity. */
+  /**
+   * Price-schedule lines, from two sources:
+   * - MATERIAL_REQUISITION: a line of one of the chosen requisitions, within its
+   *   balance (requested − stock − in progress on other issued RFQs − ordered;
+   *   drafts reserve nothing, and this RFQ's own revisions do not count).
+   * - MATERIAL_MASTER: an active material picked straight from the Material
+   *   Master (no requisition, no balance).
+   * A material appears once: a Material Master line may not repeat a material
+   * already on the RFQ (from a requisition or the master).
+   */
   private async resolveItems(
-    organizationId: string, requisitions: MaterialRequisition[], items: RfqItemDto[], rfqId: string | null,
+    organizationId: string, requisitions: MaterialRequisition[], items: RfqItemDto[], except: Exclusion | null,
   ): Promise<Array<Omit<RfqItem, 'id' | 'rfqId' | 'rfq' | 'organizationId' | 'createdAt' | 'updatedAt'>>> {
     if (!items.length) return [];
-    const ids = items.map((i) => i.requisitionItemId);
+    const sourceOf = (it: RfqItemDto) => it.source ?? RfqItemSource.MATERIAL_REQUISITION;
+    const mrRows = items.filter((it) => sourceOf(it) === RfqItemSource.MATERIAL_REQUISITION);
+    const masterRows = items.filter((it) => sourceOf(it) === RfqItemSource.MATERIAL_MASTER);
+
+    const ids = mrRows.map((i) => i.requisitionItemId as string);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('A requisition line is listed twice in the price schedule');
-    const lines = await this.mrItemRepo.find({ where: { id: In(ids), organizationId } });
+    const lines = ids.length ? await this.mrItemRepo.find({ where: { id: In(ids), organizationId } }) : [];
     const byId = new Map(lines.map((l) => [l.id, l]));
     const mrs = new Map(requisitions.map((r) => [r.id, r]));
-    const used = await this.quotedQuantities(organizationId, ids, rfqId);
+    const allocations: Map<string, LineAllocation> = await this.allocation.forLines(organizationId, ids, except as AllocationExclusion | null);
+
+    const materialIds = masterRows.map((i) => i.materialId as string);
+    const materials = materialIds.length
+      ? await this.materialRepo.find({
+        where: { id: In(materialIds), organizationId, isDeleted: false }, relations: { unitOfMeasurement: true },
+      })
+      : [];
+    const materialById = new Map(materials.map((m) => [m.id, m]));
+
+    // Materials brought in from requisitions — a Material Master line may not repeat them.
+    const fromRequisitions = new Map<string, string>();
+    for (const it of mrRows) {
+      const line = byId.get(it.requisitionItemId as string);
+      if (line) fromRequisitions.set(line.materialId, line.materialCode);
+    }
+    const fromMaster = new Set<string>();
 
     return items.map((it, index) => {
-      const line = byId.get(it.requisitionItemId);
+      const base = { unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null, deliveryDuration: null, remarks: null };
+      if (sourceOf(it) === RfqItemSource.MATERIAL_MASTER) {
+        const m = materialById.get(it.materialId as string);
+        if (!m) throw new BadRequestException(`Price-schedule line ${index + 1}: the material was not found in the Material Master`);
+        if (m.status !== MaterialStatus.ACTIVE) throw new BadRequestException(`Material ${m.code} is not active and cannot be quoted`);
+        if (fromRequisitions.has(m.id)) {
+          throw new BadRequestException(`${m.code}: This material is already selected in the RFQ through a Material Requisition.`);
+        }
+        if (fromMaster.has(m.id)) throw new BadRequestException(`${m.code}: This material is already selected in the RFQ.`);
+        fromMaster.add(m.id);
+        return {
+          ...base,
+          lineNumber: index + 1,
+          source: RfqItemSource.MATERIAL_MASTER,
+          requisitionId: null,
+          mrNumber: null,
+          requisitionItemId: null,
+          materialId: m.id,
+          itemCode: m.code,
+          description: m.shortDescription,
+          uom: m.unitOfMeasurement?.symbol || m.unitOfMeasurement?.code || null,
+          mrQuantity: null,
+          rfqQuantity: it.rfqQuantity,
+        };
+      }
+      const line = byId.get(it.requisitionItemId as string);
       const mr = line ? mrs.get(line.requisitionId) : undefined;
       if (!line || !mr) throw new BadRequestException('A price-schedule line does not belong to the selected requisitions');
-      const balance = round(Number(line.requestedQty) - (used.get(line.id) ?? 0), 3);
+      const balance = allocations.get(line.id)?.balance ?? Number(line.requestedQty);
+      if (balance <= 0) {
+        throw new BadRequestException(
+          `${mr.mrNumber} line ${line.lineNumber} (${line.materialCode}): This Material Requisition is already In Progress / Closed. No balance quantity is available for a new RFQ.`,
+        );
+      }
       if (it.rfqQuantity > balance + 1e-9) {
         throw new BadRequestException(
-          `${mr.mrNumber} line ${line.lineNumber} (${line.materialCode}): RFQ quantity ${it.rfqQuantity} is more than the ${balance} still open`,
+          `${mr.mrNumber} line ${line.lineNumber} (${line.materialCode}): RFQ quantity ${it.rfqQuantity} is more than the balance of ${balance}`,
         );
       }
       return {
+        ...base,
         lineNumber: index + 1,
+        source: RfqItemSource.MATERIAL_REQUISITION,
         requisitionId: mr.id,
         mrNumber: mr.mrNumber,
         requisitionItemId: line.id,
@@ -1024,57 +1254,31 @@ export class RfqService implements OnModuleInit {
         uom: line.uom ?? null,
         mrQuantity: Number(line.requestedQty),
         rfqQuantity: it.rfqQuantity,
-        unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null, deliveryDuration: null, remarks: null,
       };
     });
   }
 
-  /** Quantity of each requisition line already in RFQs (cancelled and deleted RFQs, and `exceptRfqId`, excepted). */
-  private async quotedQuantities(organizationId: string, requisitionItemIds: string[], exceptRfqId?: string | null): Promise<Map<string, number>> {
-    if (!requisitionItemIds.length) return new Map();
-    const qb = this.itemRepo.createQueryBuilder('i')
-      .innerJoin('i.rfq', 'rfq')
-      .select('i.requisitionItemId', 'requisitionItemId')
-      .addSelect('SUM(i.rfqQuantity)', 'qty')
-      .where('i.organizationId = :organizationId', { organizationId })
-      .andWhere('i.requisitionItemId IN (:...ids)', { ids: requisitionItemIds })
-      .andWhere('rfq.isDeleted = :no', { no: false })
-      .andWhere('rfq.status NOT IN (:...released)', { released: RFQ_RELEASED_STATUSES })
-      .groupBy('i.requisitionItemId');
-    if (exceptRfqId) qb.andWhere('rfq.id <> :exceptRfqId', { exceptRfqId });
-    const rows = await qb.getRawMany<{ requisitionItemId: string; qty: string }>();
-    return new Map(rows.map((r) => [r.requisitionItemId, Number(r.qty)]));
+  /** The RFQ being edited does not count against the balance — none of its revisions. */
+  private async exclusionFor(organizationId: string, rfqId: string): Promise<Exclusion> {
+    const rfq = await this.rfqRepo.findOne({ where: { id: rfqId, organizationId }, select: { id: true, masterId: true } });
+    return { rfqId, masterId: rfq?.masterId ?? null };
   }
 
-  private resolveCompliances(rows: RfqComplianceDto[], requisitions: MaterialRequisition[]) {
-    const mrs = new Map(requisitions.map((r) => [r.id, r]));
+  private resolveCompliances(rows: RfqComplianceDto[]) {
     return rows.map((r, index) => {
       const requirement = r.requirement?.trim() ?? '';
       if (!requirement) throw new BadRequestException(`Compliance item ${index + 1}: enter the requirement`);
-      return { id: r.id, requirement, sourceComplianceId: r.sourceComplianceId ?? null, sequence: index + 1, mrs };
+      return { id: r.id, requirement, sourceComplianceId: r.sourceComplianceId ?? null, sequence: index + 1 };
     });
   }
 
-  private resolveDeviations(rows: RfqDeviationDto[]) {
-    return rows.map((r, index) => {
-      const sr = index + 1;
-      const clauseNo = r.clauseNo?.trim() ?? '';
-      const rfqRequirement = r.rfqRequirement?.trim() ?? '';
-      const vendorDeviation = r.vendorDeviation === true;
-      const justification = blank(r.justification);
-      if (!clauseNo) throw new BadRequestException(`Deviation item ${sr}: enter the clause no.`);
-      if (!rfqRequirement) throw new BadRequestException(`Deviation item ${sr}: enter the RFQ requirement`);
-      if (!vendorDeviation && !justification) {
-        throw new BadRequestException(`Deviation item ${sr}: a justification is required when Vendor Deviation is not ticked`);
-      }
-      return { sequence: sr, clauseNo, rfqRequirement, vendorDeviation, justification, sourceDeviationId: null };
-    });
-  }
-
-  private resolveDocuments(docs: RfqDocumentDto[], sections: readonly RfqDocumentSection[], requisitions: MaterialRequisition[]) {
+  /** The buyer's package documents (vendor sections are the vendors'). */
+  private resolveDocuments(docs: RfqDocumentDto[], requisitions: MaterialRequisition[]) {
     const mrs = new Map(requisitions.map((r) => [r.id, r]));
     return docs.map((d) => {
-      if (!sections.includes(d.section)) throw new BadRequestException(`Documents of section ${d.section} cannot be saved here`);
+      if (!BUYER_DOCUMENT_SECTIONS.includes(d.section)) {
+        throw new BadRequestException(`Documents of section ${d.section} are added by the vendor`);
+      }
       if (d.sourceRequisitionId && !mrs.has(d.sourceRequisitionId)) {
         throw new BadRequestException('A document was picked from a requisition that is not part of this RFQ');
       }
@@ -1098,40 +1302,42 @@ export class RfqService implements OnModuleInit {
     }
   }
 
-  /** Writes the compliance list; items kept (by id) keep the vendor's answers. */
+  /**
+   * Writes the compliance list in place: rows kept (by id) are updated, so
+   * the vendors' answers to them survive; removed rows go (with their answers).
+   */
   private async writeCompliances(
-    manager: EntityManager, rfq: Rfq, rows: ReturnType<RfqService['resolveCompliances']>, existing: RfqCompliance[],
+    manager: EntityManager, rfq: Rfq, rows: ReturnType<RfqService['resolveCompliances']>,
+    requisitions: MaterialRequisition[], existing: RfqCompliance[],
   ): Promise<void> {
+    const mrs = new Map(requisitions.map((r) => [r.id, r]));
     const previous = new Map(existing.map((c) => [c.id, c]));
+    const keep = new Set(rows.map((r) => r.id).filter((x): x is string => !!x && previous.has(x)));
+    const removed = existing.filter((c) => !keep.has(c.id)).map((c) => c.id);
+    if (removed.length) await manager.delete(RfqCompliance, { id: In(removed) });
     for (const r of rows) {
-      const kept = r.id ? previous.get(r.id) : undefined;
       const source = r.sourceComplianceId
         ? await manager.findOne(MaterialRequisitionCompliance, { where: { id: r.sourceComplianceId }, select: { id: true, requisitionId: true } })
         : null;
-      const mr = source ? r.mrs.get(source.requisitionId) : undefined;
-      await manager.save(RfqCompliance, manager.create(RfqCompliance, {
-        organizationId: rfq.organizationId,
-        rfqId: rfq.id,
+      const mr = source ? mrs.get(source.requisitionId) : undefined;
+      const values = {
         sequence: r.sequence,
         requirement: r.requirement,
         sourceComplianceId: mr ? r.sourceComplianceId : null,
         sourceRequisitionId: mr?.id ?? null,
         sourceMrNumber: mr?.mrNumber ?? null,
-        vendorResponse: kept?.vendorResponse ?? null,
-        compliant: kept?.compliant ?? null,
-        remarks: kept?.remarks ?? null,
-      }));
+      };
+      if (r.id && keep.has(r.id)) await manager.update(RfqCompliance, { id: r.id }, values);
+      else await manager.save(RfqCompliance, manager.create(RfqCompliance, { ...values, organizationId: rfq.organizationId, rfqId: rfq.id }));
     }
   }
 
-  private async writeDocuments(
-    manager: EntityManager, rfq: Rfq, docs: ReturnType<RfqService['resolveDocuments']>,
-    _sections: readonly RfqDocumentSection[], userEmail: string,
-  ): Promise<void> {
+  private async writeDocuments(manager: EntityManager, rfq: Rfq, docs: ReturnType<RfqService['resolveDocuments']>, userEmail: string): Promise<void> {
     for (const d of docs) {
       await manager.save(RfqDocument, manager.create(RfqDocument, {
         organizationId: rfq.organizationId,
         rfqId: rfq.id,
+        rfqVendorId: null,
         section: d.section,
         documentName: d.documentName,
         documentUrl: d.documentUrl,
@@ -1141,24 +1347,17 @@ export class RfqService implements OnModuleInit {
         sourceRequisitionId: d.sourceRequisitionId ?? null,
         sourceDocumentId: d.sourceDocumentId ?? null,
         sourceMrNumber: d.sourceMrNumber,
-        vendorDocumentId: d.vendorDocumentId ?? null,
+        vendorDocumentId: null,
         uploadedBy: userEmail,
       }));
     }
   }
 
-  /** The requisitions' deviations become the starting point of the vendor's deviation list. */
-  private async copyRequisitionDeviations(manager: EntityManager, rfq: Rfq, requisitions: MaterialRequisition[]): Promise<void> {
-    if (!requisitions.length) return;
-    const rows = await manager.find(MaterialRequisitionDeviation, {
-      where: { requisitionId: In(requisitions.map((r) => r.id)) },
-      order: { sequence: 'ASC' },
-    });
-    for (const [index, d] of rows.entries()) {
-      await manager.save(RfqDeviation, manager.create(RfqDeviation, {
-        organizationId: rfq.organizationId, rfqId: rfq.id, sequence: index + 1, sourceDeviationId: d.id,
-        clauseNo: d.clauseNo, rfqRequirement: d.rfqRequirement, vendorDeviation: !!d.vendorDeviation,
-        justification: d.justification ?? null,
+  private async writeVendors(manager: EntityManager, rfq: Rfq, vendors: Vendor[]): Promise<void> {
+    for (const [index, v] of vendors.entries()) {
+      await manager.save(RfqVendor, manager.create(RfqVendor, {
+        organizationId: rfq.organizationId, rfqId: rfq.id, vendorId: v.id, sequence: index + 1,
+        status: RfqVendorStatus.INVITED, emailStatus: RfqEmailStatus.NOT_SENT, emailTo: v.email ?? null,
       }));
     }
   }
@@ -1171,6 +1370,25 @@ export class RfqService implements OnModuleInit {
     return rfq;
   }
 
+  private async revisionRefs(rfq: Rfq) {
+    if (!rfq.masterId) return [{ id: rfq.id, revisionNo: rfq.revisionNo, status: rfq.status, issuedAt: rfq.issuedAt ?? null }];
+    const rows = await this.rfqRepo.find({
+      where: { masterId: rfq.masterId, isDeleted: false },
+      select: { id: true, revisionNo: true, status: true, issuedAt: true },
+      order: { revisionNo: 'DESC' },
+    });
+    return rows.map((r) => ({ id: r.id, revisionNo: r.revisionNo, status: r.status, issuedAt: r.issuedAt ?? null }));
+  }
+
+  private async itemCounts(rfqIds: string[]): Promise<Map<string, number>> {
+    if (!rfqIds.length) return new Map();
+    const rows = await this.itemRepo.createQueryBuilder('i')
+      .select('i.rfqId', 'rfqId').addSelect('COUNT(*)', 'n')
+      .where('i.rfqId IN (:...ids)', { ids: rfqIds }).groupBy('i.rfqId')
+      .getRawMany<{ rfqId: string; n: string }>();
+    return new Map(rows.map((r) => [r.rfqId, Number(r.n)]));
+  }
+
   private textColumns(dto: Partial<CreateRfqDto>): Partial<Rfq> {
     const out: Record<string, string | null> = {};
     for (const key of TEXT_FIELDS) {
@@ -1178,13 +1396,6 @@ export class RfqService implements OnModuleInit {
       if (value !== undefined) out[key] = blank(value);
     }
     return out as Partial<Rfq>;
-  }
-
-  private addressOf(addresses: VendorAddress[] | undefined): string | null {
-    const list = (addresses ?? []).filter((a) => a.isActive !== false);
-    const a = list.find((x) => x.isPrimary) ?? list[0];
-    if (!a) return null;
-    return [a.addressLine1, a.addressLine2, a.city, a.state, a.postalCode, a.country].filter(Boolean).join(', ') || null;
   }
 
   private async mrShortDescriptions(ids: string[]): Promise<Map<string, string | null>> {
@@ -1206,7 +1417,7 @@ export class RfqService implements OnModuleInit {
       trackingId: rfq.trackingId,
       entityType: WorkflowEntityType.RFQ,
       entityId: rfq.id,
-      entityReference: rfq.rfqNumber,
+      entityReference: rfq.revisionNo ? `${rfq.rfqNumber} Rev ${rfq.revisionNo}` : rfq.rfqNumber,
       action,
       fromStatus,
       toStatus,
@@ -1217,125 +1428,22 @@ export class RfqService implements OnModuleInit {
 
   private rethrow(err: unknown, verb: string): never {
     if ((err as { code?: string })?.code === 'ER_DUP_ENTRY') {
-      throw new ConflictException('An RFQ with this number and revision already exists');
+      throw new ConflictException('This RFQ number or revision already exists — reload and try again');
     }
+    if (err instanceof BadRequestException || err instanceof ConflictException || err instanceof NotFoundException) throw err;
     this.logger.error(
       `Failed to ${verb} RFQ: ${err instanceof Error ? err.message : String(err)}`,
       err instanceof Error ? err.stack : String(err),
     );
     throw err;
   }
-
-  private toListItem(r: Rfq, itemCount: number, shortDescriptions: Map<string, string | null>): RfqListItemDto {
-    return {
-      id: r.id,
-      code: r.code,
-      rfqNumber: r.rfqNumber,
-      revisionNo: r.revisionNo,
-      issueDate: r.issueDate ? String(r.issueDate).slice(0, 10) : null,
-      status: r.status,
-      projectId: r.projectId,
-      projectCode: r.project?.code ?? null,
-      projectName: r.project?.projectName ?? null,
-      clientId: r.clientId ?? null,
-      clientName: r.client?.clientName ?? null,
-      vendorId: r.vendorId ?? null,
-      vendorCode: r.vendor?.code ?? null,
-      vendorName: r.vendor?.vendorName ?? null,
-      vendorEmail: r.vendor?.email ?? null,
-      subject: r.subject ?? null,
-      bidClosingDate: r.bidClosingDate ? String(r.bidClosingDate).slice(0, 10) : null,
-      sealedBid: !!r.sealedBid,
-      requisitions: (r.requisitions ?? []).slice().sort((a, b) => a.sequence - b.sequence).map((q) => ({
-        requisitionId: q.requisitionId, mrNumber: q.mrNumber, shortDescription: shortDescriptions.get(q.requisitionId) ?? null,
-      })),
-      itemCount,
-      trackingId: r.trackingId ?? null,
-      createdBy: r.createdBy ?? null,
-      createdAt: r.createdAt,
-      updatedAt: r.updatedAt,
-    };
-  }
-
-  private async toResponse(r: Rfq, history: RfqResponseDto['history'], permissions: RfqPermissionsDto | null): Promise<RfqResponseDto> {
-    const items = (r.items ?? []).slice().sort((a, b) => a.lineNumber - b.lineNumber);
-    const otherCharges = (r.otherCharges ?? []).slice().sort((a, b) => a.sequence - b.sequence);
-    const priced = items.filter((i) => i.totalPrice != null);
-    const quotedTotal = priced.length || otherCharges.length
-      ? round(priced.reduce((s, i) => s + (i.totalPrice ?? 0), 0) + otherCharges.reduce((s, c) => s + c.amount, 0), 4)
-      : null;
-    const usd = items.filter((i) => i.totalPriceUsd != null);
-    const shortDescriptions = await this.mrShortDescriptions((r.requisitions ?? []).map((q) => q.requisitionId));
-
-    return {
-      ...this.toListItem(r, items.length, shortDescriptions),
-      contactName: r.contactName ?? null,
-      contactEmail: r.contactEmail ?? null,
-      contactPhone: r.contactPhone ?? null,
-      ndaScope: r.ndaScope ?? null,
-      vendorAddress: this.addressOf(r.vendor?.addresses),
-      content: r.content ?? null,
-      instructionsToBidders: r.instructionsToBidders ?? null,
-      scopeDescription: r.scopeDescription ?? null,
-      scopeQuantityNotes: r.scopeQuantityNotes ?? null,
-      deliveryLocation: r.deliveryLocation ?? null,
-      deliverySchedule: r.deliverySchedule ?? null,
-      materialGradeStandards: r.materialGradeStandards ?? null,
-      designConditions: r.designConditions ?? null,
-      dimensionalRequirements: r.dimensionalRequirements ?? null,
-      applicableCodes: r.applicableCodes ?? null,
-      qualityRequirements: r.qualityRequirements ?? null,
-      regulatoryCompliance: r.regulatoryCompliance ?? null,
-      inspectionTesting: r.inspectionTesting ?? null,
-      documentationRequirements: r.documentationRequirements ?? null,
-      pricingFormat: r.pricingFormat ?? null,
-      incoterms: r.incoterms ?? null,
-      paymentTerms: r.paymentTerms ?? null,
-      taxesDuties: r.taxesDuties ?? null,
-      warranty: r.warranty ?? null,
-      liquidatedDamages: r.liquidatedDamages ?? null,
-      performanceGuarantee: r.performanceGuarantee ?? null,
-      insuranceRequirements: r.insuranceRequirements ?? null,
-      packingMarking: r.packingMarking ?? null,
-      commercialDocumentation: r.commercialDocumentation ?? null,
-      quotedCurrency: r.quotedCurrency ?? null,
-      quotedAt: r.quotedAt ?? null,
-      quotedBy: r.quotedBy ?? null,
-      issuedAt: r.issuedAt ?? null,
-      issuedBy: r.issuedBy ?? null,
-      items: items.map((i) => ({
-        id: i.id, lineNumber: i.lineNumber, requisitionId: i.requisitionId, mrNumber: i.mrNumber,
-        requisitionItemId: i.requisitionItemId, materialId: i.materialId, itemCode: i.itemCode, description: i.description,
-        uom: i.uom ?? null, mrQuantity: i.mrQuantity, rfqQuantity: i.rfqQuantity, unitPrice: i.unitPrice ?? null,
-        totalPrice: i.totalPrice ?? null, exchangeRate: i.exchangeRate ?? null, totalPriceUsd: i.totalPriceUsd ?? null,
-        deliveryDuration: i.deliveryDuration ?? null, remarks: i.remarks ?? null,
-      })),
-      documents: (r.documents ?? []).slice().sort((a, b) => +new Date(a.uploadedAt) - +new Date(b.uploadedAt)).map((d) => ({
-        id: d.id, section: d.section, documentName: d.documentName, documentUrl: d.documentUrl, fileName: d.fileName ?? null,
-        mimeType: d.mimeType ?? null, fileSizeBytes: d.fileSizeBytes ?? null, sourceRequisitionId: d.sourceRequisitionId ?? null,
-        sourceDocumentId: d.sourceDocumentId ?? null, sourceMrNumber: d.sourceMrNumber ?? null,
-        vendorDocumentId: d.vendorDocumentId ?? null, uploadedBy: d.uploadedBy ?? null, uploadedAt: d.uploadedAt,
-      })),
-      otherCharges: otherCharges.map((c) => ({ id: c.id, sequence: c.sequence, title: c.title, amount: c.amount })),
-      checklist: (r.checklist ?? []).slice().sort((a, b) => a.sequence - b.sequence).map((c) => ({
-        id: c.id, section: c.section, key: c.key, label: c.label, sequence: c.sequence,
-        provided: c.provided ?? null, reason: c.reason ?? null,
-      })),
-      compliances: (r.compliances ?? []).slice().sort((a, b) => a.sequence - b.sequence).map((c) => ({
-        id: c.id, sequence: c.sequence, sourceComplianceId: c.sourceComplianceId ?? null,
-        sourceRequisitionId: c.sourceRequisitionId ?? null, sourceMrNumber: c.sourceMrNumber ?? null,
-        requirement: c.requirement, vendorResponse: c.vendorResponse ?? null, compliant: c.compliant ?? null, remarks: c.remarks ?? null,
-      })),
-      deviations: (r.deviations ?? []).slice().sort((a, b) => a.sequence - b.sequence).map((d) => ({
-        id: d.id, sequence: d.sequence, sourceDeviationId: d.sourceDeviationId ?? null, clauseNo: d.clauseNo,
-        rfqRequirement: d.rfqRequirement, vendorDeviation: !!d.vendorDeviation, justification: d.justification ?? null,
-      })),
-      quotedTotal,
-      quotedTotalUsd: usd.length ? round(usd.reduce((s, i) => s + (i.totalPriceUsd ?? 0), 0), 4) : null,
-      history,
-      permissions,
-      acknowledgement: r.acknowledgement ? this.toAcknowledgement(r.acknowledgement, r.documents ?? []) : null,
-      updatedBy: r.updatedBy ?? null,
-    };
-  }
 }
+
+/** The RFQ (all its revisions) left out of the "already quoted" quantities. */
+interface Exclusion {
+  rfqId: string;
+  masterId: string | null;
+}
+
+/** Re-exported for the list's typing. */
+export type { RfqListItemDto };

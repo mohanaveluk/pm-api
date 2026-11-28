@@ -11,6 +11,7 @@ import { CloudStorageService } from 'src/common/services/cloud-storage.service';
 import { CustomLoggerService } from '../logger/custom-logger.service';
 import { UserProjectAccessService } from '../user-project-mapping/user-project-access.service';
 import { Material } from '../material/entities/material.entity';
+import { LineAllocation, RequisitionAllocationService } from '../request-for-quotation/requisition-allocation.service';
 import { MaterialStatus } from '../material/enums/material-status.enum';
 import { Project } from '../project/entities/project.entity';
 import { OPEN_PROJECT_STATUSES } from '../project/enums/project.enums';
@@ -96,6 +97,8 @@ export class MaterialRequisitionService {
     private readonly logger: CustomLoggerService,
     // A requisition is raised only on a project the requester can see.
     @Optional() private readonly projectAccess?: UserProjectAccessService,
+    // In Progress / Balance of each line (RFQ reservations).
+    @Optional() private readonly allocation?: RequisitionAllocationService,
   ) {}
 
   // ── Create ───────────────────────────────────────────────────────
@@ -339,7 +342,10 @@ export class MaterialRequisitionService {
       [WorkflowEntityType.MATERIAL_REQUISITION, WorkflowEntityType.MR_REVIEW, WorkflowEntityType.MR_APPROVAL],
       id,
     );
-    return this.toResponse(mr, history, actor ? this.workflow.permissionsFor(mr, actor) : null);
+    const allocations = this.allocation
+      ? await this.allocation.forLines(organizationId, (mr.items ?? []).map((i) => i.id))
+      : new Map<string, LineAllocation>();
+    return this.toResponse(mr, history, actor ? this.workflow.permissionsFor(mr, actor) : null, allocations);
   }
 
   // ── Update / submit / delete ─────────────────────────────────────
@@ -1296,6 +1302,7 @@ export class MaterialRequisitionService {
     mr: MaterialRequisition,
     history: WorkflowEventResponseDto[] = [],
     permissions: RequisitionPermissionsDto | null = null,
+    allocations: Map<string, LineAllocation> = new Map(),
   ): MaterialRequisitionResponseDto {
     const participants: RequisitionParticipantResponseDto[] = [...(mr.participants ?? [])]
       .sort((a, b) => (a.role === b.role ? a.sequence - b.sequence : a.role.localeCompare(b.role)))
@@ -1319,7 +1326,11 @@ export class MaterialRequisitionService {
       materialDescription: i.materialDescription,
       uom: i.uom ?? null,
       requestedQty: Number(i.requestedQty),
-      stockOnHand: 0,
+      stockOnHand: allocations.get(i.id)?.stockOnHand ?? 0,
+      inProgressQty: allocations.get(i.id)?.inProgress ?? 0,
+      orderedQty: allocations.get(i.id)?.ordered ?? 0,
+      draftRfqQty: allocations.get(i.id)?.draft ?? 0,
+      balanceQty: allocations.get(i.id)?.balance ?? Number(i.requestedQty),
       source: i.source,
       sourceReference: i.sourceReference ?? null,
     }));

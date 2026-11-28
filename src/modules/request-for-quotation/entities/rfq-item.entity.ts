@@ -1,10 +1,13 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index, ManyToOne, JoinColumn } from 'typeorm';
 import { Rfq } from './rfq.entity';
+import { RfqItemSource } from '../enums/rfq.enums';
 
 const decimal = { type: 'decimal' as const, precision: 18, scale: 4, nullable: true,
   transformer: { to: (v: number | null) => v, from: (v: string | null) => (v === null ? null : Number(v)) } };
 
-// One price-schedule line: a requisition line put out for quotation. The buyer
+// One price-schedule line: a requisition line (source MATERIAL_REQUISITION) or a
+// material picked straight from the Material Master (source MATERIAL_MASTER —
+// no requisition reference) put out for quotation. The buyer
 // sets the RFQ quantity (up to what the requisition line still has open); the
 // vendor fills the unit price, exchange rate, delivery and remarks. Totals are
 // worked out on the server.
@@ -32,14 +35,18 @@ export class RfqItem {
   @Column({ type: 'int' })
   lineNumber: number;
 
-  @Column({ length: 36 })
-  requisitionId: string;
+  @Column({ type: 'enum', enum: RfqItemSource, default: RfqItemSource.MATERIAL_REQUISITION })
+  source: RfqItemSource;
 
-  @Column({ length: 50 })
-  mrNumber: string;
+  // The requisition line — null for a Material Master line.
+  @Column({ type: 'varchar', length: 36, nullable: true })
+  requisitionId: string | null;
 
-  @Column({ length: 36 })
-  requisitionItemId: string;
+  @Column({ type: 'varchar', length: 50, nullable: true })
+  mrNumber: string | null;
+
+  @Column({ type: 'varchar', length: 36, nullable: true })
+  requisitionItemId: string | null;
 
   @Column({ length: 36 })
   materialId: string;
@@ -54,10 +61,10 @@ export class RfqItem {
   @Column({ type: 'varchar', length: 50, nullable: true })
   uom: string | null;
 
-  /** The requisition line's quantity. */
-  @Column({ type: 'decimal', precision: 18, scale: 3,
-    transformer: { to: (v: number) => v, from: (v: string) => Number(v) } })
-  mrQuantity: number;
+  /** The requisition line's quantity (null for a Material Master line). */
+  @Column({ type: 'decimal', precision: 18, scale: 3, nullable: true,
+    transformer: { to: (v: number | null) => v, from: (v: string | null) => (v === null ? null : Number(v)) } })
+  mrQuantity: number | null;
 
   /** What this RFQ asks the vendor to quote for. */
   @Column({ type: 'decimal', precision: 18, scale: 3,

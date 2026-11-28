@@ -21,6 +21,7 @@ import { MaterialRequisitionWorkflowService } from './material-requisition-workf
 import { MaterialRequisitionNotificationService } from './material-requisition-notification.service';
 import { MaterialRequisitionService } from './material-requisition.service';
 import { MaterialRequisitionController } from './material-requisition.controller';
+import { RequisitionAllocationService } from '../request-for-quotation/requisition-allocation.service';
 
 @Module({
   imports: [
@@ -49,6 +50,8 @@ import { MaterialRequisitionController } from './material-requisition.controller
   providers: [
     MasterCodeService, CloudStorageService, MaterialRequisitionService,
     MaterialRequisitionWorkflowService, MaterialRequisitionNotificationService,
+    // In Progress / Balance of the lines (RFQ reservations) — stateless, shared with the RFQ module.
+    RequisitionAllocationService,
   ],
   controllers: [MaterialRequisitionController],
   exports:     [MaterialRequisitionService, TypeOrmModule],

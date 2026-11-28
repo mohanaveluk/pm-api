@@ -6,7 +6,7 @@ import { Organization } from '../../organization/entity/organization.entity';
 import { Project } from '../../project/entities/project.entity';
 import { Client } from '../../client/entities/client.entity';
 import { Vendor } from '../../vendor/entities/vendor.entity';
-import { RfqNdaScope, RfqStatus } from '../enums/rfq.enums';
+import { RfqItemSource, RfqNdaScope, RfqStatus } from '../enums/rfq.enums';
 import { RfqRequisition } from './rfq-requisition.entity';
 import { RfqItem } from './rfq-item.entity';
 import { RfqDocument } from './rfq-document.entity';
@@ -15,17 +15,24 @@ import { RfqChecklistItem } from './rfq-checklist-item.entity';
 import { RfqCompliance } from './rfq-compliance.entity';
 import { RfqDeviation } from './rfq-deviation.entity';
 import { RfqAcknowledgement } from './rfq-acknowledgement.entity';
+import { RfqMaster } from './rfq-master.entity';
+import { RfqVendor } from './rfq-vendor.entity';
 
-// Request for Quotation: the package a company buyer sends one vendor —
+// One REVISION of a Request for Quotation (rfq_masters holds the RFQ number
+// shared by all revisions). The package a company buyer sends its vendors —
 // letter, instructions, scope, technical and commercial terms, the price
 // schedule raised from approved material requisitions, the compliance matrix
 // and the deviation list. The vendor answers on the same record (prices,
-// checklist, compliance responses, deviations, qualification documents).
+// checklist, compliance responses, deviations, qualification documents) — each
+// vendor's answers are on its rfq_vendors row and the rfq_vendor_* tables. The
+// single-vendor columns below (vendorId, quoted*) are kept for RFQs saved before.
 //
 // The trackingId is copied from the (first) requisition it was raised from, so
 // the RFQ appears on that requisition's workflow timeline.
 @Entity('rfqs')
-@Index('UQ_rfq_org_code', ['organizationId', 'code'], { unique: true })
+// Revisions share the code: unique on rfq_masters, not here.
+@Index('IDX_rfq_org_code', ['organizationId', 'code'])
+@Index('IDX_rfq_master_rev', ['masterId', 'revisionNo'])
 @Index('UQ_rfq_org_number_rev', ['organizationId', 'rfqNumber', 'revisionNo'], { unique: true })
 @Index('IDX_rfq_org_status', ['organizationId', 'status'])
 @Index('IDX_rfq_org_vendor', ['organizationId', 'vendorId'])
@@ -55,9 +62,30 @@ export class Rfq {
   @Column({ length: 50 })
   rfqNumber: string;
 
-  /** 0 for the first issue; typed or left at the default. */
+  /** 0 for the first issue, then 1, 2, … (generated — never typed). */
   @Column({ type: 'int', default: 0 })
   revisionNo: number;
+
+  // ── Revisions ───────────────────────────────────────────────────
+
+  /** The RFQ this is a revision of (null only before the start-up migration runs). */
+  @Column({ type: 'varchar', length: 36, nullable: true })
+  masterId: string | null;
+
+  @ManyToOne(() => RfqMaster, (m) => m.revisions, { nullable: true, onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'masterId' })
+  master: RfqMaster | null;
+
+  /** Only the latest revision can be edited, issued, revised or closed. */
+  @Column({ default: true })
+  isLatestRevision: boolean;
+
+  @Column({ type: 'varchar', length: 36, nullable: true })
+  previousRevisionId: string | null;
+
+  /** When a newer revision was issued and this one became read-only history. */
+  @Column({ type: 'datetime', nullable: true })
+  supersededAt: Date | null;
 
   /** Set when the RFQ is issued; the creation date until then. */
   @Column({ type: 'date', nullable: true })
@@ -97,6 +125,13 @@ export class Rfq {
 
   @Column({ type: 'enum', enum: RfqNdaScope, nullable: true })
   ndaScope: RfqNdaScope | null;
+
+  /**
+   * Where the price schedule's materials come from (RFQ Letter): approved
+   * Material Requisitions, or the Material Master. Every line follows it.
+   */
+  @Column({ type: 'enum', enum: RfqItemSource, default: RfqItemSource.MATERIAL_REQUISITION })
+  materialSource: RfqItemSource;
 
   /** The vendor the RFQ is addressed to. */
   @Column({ type: 'varchar', length: 36, nullable: true })
@@ -155,6 +190,11 @@ export class Rfq {
   @Column({ type: 'text', nullable: true }) packingMarking: string | null;
   @Column({ type: 'text', nullable: true }) commercialDocumentation: string | null;
 
+  // ── Vendor qualification ─────────────────────────────────────────
+
+  /** Additional qualification documents the buyer asks every vendor for (free text, shown to vendors). */
+  @Column({ type: 'text', nullable: true }) additionalQualificationRequirements: string | null;
+
   // ── The vendor's quotation ───────────────────────────────────────
 
   /** Currency of the vendor's unit and total prices (ISO 4217). */
@@ -191,6 +231,8 @@ export class Rfq {
   @OneToMany(() => RfqCompliance, (c) => c.rfq) compliances: RfqCompliance[];
   @OneToMany(() => RfqDeviation, (d) => d.rfq) deviations: RfqDeviation[];
   @OneToOne(() => RfqAcknowledgement, (a) => a.rfq) acknowledgement: RfqAcknowledgement | null;
+  /** The vendors this revision is sent to, each with its own response. */
+  @OneToMany(() => RfqVendor, (v) => v.rfq) vendors: RfqVendor[];
 
   // ── Soft delete & audit ──────────────────────────────────────────
 

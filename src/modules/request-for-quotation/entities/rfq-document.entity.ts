@@ -8,6 +8,7 @@ import { RfqDocumentSection } from '../enums/rfq.enums';
 // Master documents.
 @Entity('rfq_documents')
 @Index('IDX_rfqd_rfq_section', ['rfqId', 'section'])
+@Index('IDX_rfqd_vendor', ['rfqVendorId'])
 export class RfqDocument {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -21,6 +22,10 @@ export class RfqDocument {
   @ManyToOne(() => Rfq, (r) => r.documents, { nullable: false, onDelete: 'CASCADE' })
   @JoinColumn({ name: 'rfqId' })
   rfq: Rfq;
+
+  /** The vendor response it belongs to (qualification / acknowledgement documents); null for the buyer's package. */
+  @Column({ type: 'varchar', length: 36, nullable: true })
+  rfqVendorId: string | null;
 
   @Column({ type: 'enum', enum: RfqDocumentSection })
   section: RfqDocumentSection;

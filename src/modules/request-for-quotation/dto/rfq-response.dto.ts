@@ -1,5 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { RfqChecklistSection, RfqDocumentSection, RfqNdaScope, RfqStatus } from '../enums/rfq.enums';
+import {
+  RfqBidStatus, RfqChecklistSection, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqItemSource, RfqNdaScope, RfqStatus,
+  RfqVendorStatus,
+} from '../enums/rfq.enums';
 import { WorkflowEventResponseDto } from '../../workflow-tracking/dto/workflow-event-response.dto';
 
 export class RfqRequisitionRefDto {
@@ -8,24 +11,20 @@ export class RfqRequisitionRefDto {
   @ApiPropertyOptional() shortDescription: string | null;
 }
 
+/** A price-schedule line as the buyer wrote it (the vendors' prices are in `responses`). */
 export class RfqItemResponseDto {
   @ApiProperty() id: string;
   @ApiProperty() lineNumber: number;
-  @ApiProperty() requisitionId: string;
-  @ApiProperty() mrNumber: string;
-  @ApiProperty() requisitionItemId: string;
+  @ApiProperty({ enum: RfqItemSource, description: 'Material Requisition line or Material Master pick' }) source: RfqItemSource;
+  @ApiPropertyOptional({ description: 'Null for a Material Master line' }) requisitionId: string | null;
+  @ApiPropertyOptional() mrNumber: string | null;
+  @ApiPropertyOptional() requisitionItemId: string | null;
   @ApiProperty() materialId: string;
   @ApiProperty() itemCode: string;
   @ApiProperty() description: string;
   @ApiPropertyOptional() uom: string | null;
-  @ApiProperty({ description: "The requisition line's quantity" }) mrQuantity: number;
+  @ApiPropertyOptional({ description: "The requisition line's quantity (null for a Material Master line)" }) mrQuantity: number | null;
   @ApiProperty() rfqQuantity: number;
-  @ApiPropertyOptional() unitPrice: number | null;
-  @ApiPropertyOptional() totalPrice: number | null;
-  @ApiPropertyOptional() exchangeRate: number | null;
-  @ApiPropertyOptional() totalPriceUsd: number | null;
-  @ApiPropertyOptional() deliveryDuration: string | null;
-  @ApiPropertyOptional() remarks: string | null;
 }
 
 export class RfqDocumentResponseDto {
@@ -40,14 +39,39 @@ export class RfqDocumentResponseDto {
   @ApiPropertyOptional() sourceDocumentId: string | null;
   @ApiPropertyOptional() sourceMrNumber: string | null;
   @ApiPropertyOptional() vendorDocumentId: string | null;
+  @ApiPropertyOptional() rfqVendorId: string | null;
   @ApiPropertyOptional() uploadedBy: string | null;
   @ApiProperty() uploadedAt: Date;
+}
+
+/** A compliance requirement of the revision (the vendors' answers are in `responses`). */
+export class RfqComplianceResponseDto {
+  @ApiProperty() id: string;
+  @ApiProperty() sequence: number;
+  @ApiPropertyOptional() sourceComplianceId: string | null;
+  @ApiPropertyOptional() sourceRequisitionId: string | null;
+  @ApiPropertyOptional() sourceMrNumber: string | null;
+  @ApiProperty() requirement: string;
+}
+
+// ── One vendor's response ────────────────────────────────────────────
+
+export class RfqItemQuoteDto {
+  @ApiProperty({ description: 'The price-schedule line' }) rfqItemId: string;
+  @ApiPropertyOptional({ enum: RfqBidStatus, nullable: true }) bidStatus: RfqBidStatus | null;
+  @ApiPropertyOptional() unitPrice: number | null;
+  @ApiPropertyOptional() totalPrice: number | null;
+  @ApiPropertyOptional() exchangeRate: number | null;
+  @ApiPropertyOptional() totalPriceUsd: number | null;
+  @ApiPropertyOptional() deliveryDuration: string | null;
+  @ApiPropertyOptional() remarks: string | null;
 }
 
 export class RfqOtherChargeResponseDto {
   @ApiProperty() id: string;
   @ApiProperty() sequence: number;
   @ApiProperty() title: string;
+  @ApiPropertyOptional({ description: 'Optional description of the charge' }) description: string | null;
   @ApiProperty() amount: number;
 }
 
@@ -61,13 +85,8 @@ export class RfqChecklistItemResponseDto {
   @ApiPropertyOptional() reason: string | null;
 }
 
-export class RfqComplianceResponseDto {
-  @ApiProperty() id: string;
-  @ApiProperty() sequence: number;
-  @ApiPropertyOptional() sourceComplianceId: string | null;
-  @ApiPropertyOptional() sourceRequisitionId: string | null;
-  @ApiPropertyOptional() sourceMrNumber: string | null;
-  @ApiProperty() requirement: string;
+export class RfqComplianceAnswerResponseDto {
+  @ApiProperty({ description: 'The compliance requirement' }) rfqComplianceId: string;
   @ApiPropertyOptional() vendorResponse: string | null;
   @ApiPropertyOptional() compliant: boolean | null;
   @ApiPropertyOptional() remarks: string | null;
@@ -75,6 +94,7 @@ export class RfqComplianceResponseDto {
 
 export class RfqDeviationResponseDto {
   @ApiProperty() id: string;
+  @ApiProperty({ enum: RfqDeviationCategory }) category: RfqDeviationCategory;
   @ApiProperty() sequence: number;
   @ApiPropertyOptional() sourceDeviationId: string | null;
   @ApiProperty() clauseNo: string;
@@ -83,48 +103,8 @@ export class RfqDeviationResponseDto {
   @ApiPropertyOptional() justification: string | null;
 }
 
-/** What the signed-in user may do on this RFQ right now. */
-export class RfqPermissionsDto {
-  @ApiProperty({ enum: ['BUYER', 'VENDOR', 'READER'] }) viewer: 'BUYER' | 'VENDOR' | 'READER';
-  @ApiProperty({ description: 'The buyer tabs (letter … price schedule)' }) canEditBuyer: boolean;
-  @ApiProperty({ description: 'The compliance requirements' }) canEditCompliance: boolean;
-  @ApiProperty({ description: "The vendor's parts" }) canEditVendor: boolean;
-  @ApiProperty() canIssue: boolean;
-  @ApiProperty({ enum: RfqStatus, isArray: true }) allowedStatuses: RfqStatus[];
-  @ApiProperty() canDelete: boolean;
-  @ApiProperty({ description: 'The signed-in user — documents they uploaded are theirs to change' }) viewerEmail: string;
-}
-
-export class RfqListItemDto {
-  @ApiProperty() id: string;
-  @ApiProperty() code: string;
-  @ApiProperty() rfqNumber: string;
-  @ApiProperty() revisionNo: number;
-  @ApiPropertyOptional() issueDate: string | null;
-  @ApiProperty({ enum: RfqStatus }) status: RfqStatus;
-  @ApiProperty() projectId: string;
-  @ApiPropertyOptional() projectCode: string | null;
-  @ApiPropertyOptional() projectName: string | null;
-  @ApiPropertyOptional() clientId: string | null;
-  @ApiPropertyOptional() clientName: string | null;
-  @ApiPropertyOptional() vendorId: string | null;
-  @ApiPropertyOptional() vendorCode: string | null;
-  @ApiPropertyOptional() vendorName: string | null;
-  @ApiPropertyOptional() vendorEmail: string | null;
-  @ApiPropertyOptional() subject: string | null;
-  @ApiPropertyOptional() bidClosingDate: string | null;
-  @ApiProperty() sealedBid: boolean;
-  @ApiProperty({ type: [RfqRequisitionRefDto] }) requisitions: RfqRequisitionRefDto[];
-  @ApiProperty() itemCount: number;
-  @ApiPropertyOptional() trackingId: string | null;
-  @ApiPropertyOptional() createdBy: string | null;
-  @ApiProperty() createdAt: Date;
-  @ApiProperty() updatedAt: Date;
-}
-
 /** The vendor's RFQ Acknowledgement Form, as submitted. */
 export class RfqAcknowledgementResponseDto {
-  @ApiProperty() id: string;
   @ApiProperty() participate: boolean;
   @ApiProperty() willSubmitQuotation: boolean;
   @ApiProperty() vendorName: string;
@@ -136,12 +116,109 @@ export class RfqAcknowledgementResponseDto {
   @ApiProperty({ type: [RfqDocumentResponseDto] }) documents: RfqDocumentResponseDto[];
 }
 
+/** One vendor invited to the revision: status, email delivery, acknowledgement and totals. */
+export class RfqVendorEntryDto {
+  @ApiProperty({ description: 'The rfq_vendors row' }) id: string;
+  @ApiProperty() vendorId: string;
+  @ApiPropertyOptional() vendorCode: string | null;
+  @ApiProperty() vendorName: string;
+  @ApiPropertyOptional() vendorEmail: string | null;
+  @ApiPropertyOptional() vendorAddress: string | null;
+  @ApiProperty() sequence: number;
+  @ApiProperty({ enum: RfqVendorStatus }) status: RfqVendorStatus;
+  @ApiProperty({ enum: RfqEmailStatus }) emailStatus: RfqEmailStatus;
+  @ApiPropertyOptional() emailTo: string | null;
+  @ApiProperty() emailAttempts: number;
+  @ApiPropertyOptional() emailSentAt: Date | null;
+  @ApiPropertyOptional() emailError: string | null;
+  @ApiPropertyOptional() acknowledgedAt: Date | null;
+  @ApiPropertyOptional() respondedAt: Date | null;
+  @ApiPropertyOptional() quotedCurrency: string | null;
+  @ApiPropertyOptional({ description: 'Bid lines plus other charges, in the quoted currency' }) quotedTotal: number | null;
+  @ApiPropertyOptional({ description: 'Bid lines in USD' }) quotedTotalUsd: number | null;
+  @ApiProperty({ description: 'Lines the vendor bids for' }) bidCount: number;
+  @ApiProperty({ description: 'Lines marked Not to Bid' }) notToBidCount: number;
+}
+
+/** One vendor's full response (the buyer sees every vendor's; a vendor only its own). */
+export class RfqVendorResponseDetailDto extends RfqVendorEntryDto {
+  @ApiPropertyOptional({ type: RfqAcknowledgementResponseDto, nullable: true }) acknowledgement: RfqAcknowledgementResponseDto | null;
+  @ApiProperty({ type: [RfqItemQuoteDto] }) quotes: RfqItemQuoteDto[];
+  @ApiProperty({ type: [RfqOtherChargeResponseDto] }) otherCharges: RfqOtherChargeResponseDto[];
+  @ApiProperty({ type: [RfqChecklistItemResponseDto] }) checklist: RfqChecklistItemResponseDto[];
+  @ApiProperty({ type: [RfqComplianceAnswerResponseDto] }) complianceAnswers: RfqComplianceAnswerResponseDto[];
+  @ApiProperty({ type: [RfqDeviationResponseDto] }) deviations: RfqDeviationResponseDto[];
+  @ApiProperty({ type: [RfqDocumentResponseDto], description: 'Qualification documents the vendor submitted' })
+  qualificationDocuments: RfqDocumentResponseDto[];
+}
+
+/** What the signed-in user may do on this revision right now. */
+export class RfqPermissionsDto {
+  @ApiProperty({ enum: ['BUYER', 'VENDOR', 'READER'] }) viewer: 'BUYER' | 'VENDOR' | 'READER';
+  @ApiProperty({ description: 'The buyer tabs (letter … price schedule, vendors) — the latest revision while a draft' }) canEditBuyer: boolean;
+  @ApiProperty({ description: 'The compliance requirements' }) canEditCompliance: boolean;
+  @ApiProperty({ description: "The vendor's own response" }) canEditVendor: boolean;
+  @ApiProperty({ description: 'The vendor can submit the RFQ Acknowledgement Form' }) canAcknowledge: boolean;
+  @ApiProperty() canIssue: boolean;
+  @ApiProperty({ description: 'New Version — the latest revision, once issued' }) canCreateRevision: boolean;
+  @ApiProperty({ description: 'Share a vendor response with material requisition users' }) canShare: boolean;
+  @ApiProperty({ description: 'Resend the RFQ email to a vendor' }) canResendEmail: boolean;
+  @ApiProperty({ enum: RfqStatus, isArray: true }) allowedStatuses: RfqStatus[];
+  @ApiProperty() canDelete: boolean;
+  @ApiProperty({ description: 'The signed-in user — documents they uploaded are theirs to change' }) viewerEmail: string;
+  @ApiPropertyOptional({ description: "The vendor's own rfq_vendors row (vendor viewer)" }) rfqVendorId: string | null;
+}
+
+export class RfqListItemDto {
+  @ApiProperty() id: string;
+  @ApiPropertyOptional() masterId: string | null;
+  @ApiProperty() code: string;
+  @ApiProperty() rfqNumber: string;
+  @ApiProperty() revisionNo: number;
+  @ApiProperty() isLatestRevision: boolean;
+  @ApiProperty({ description: 'Revisions of this RFQ (latest revision rows)' }) revisionCount: number;
+  @ApiPropertyOptional() issueDate: string | null;
+  @ApiPropertyOptional() issuedAt: Date | null;
+  @ApiProperty({ enum: RfqStatus }) status: RfqStatus;
+  @ApiProperty() projectId: string;
+  @ApiPropertyOptional() projectCode: string | null;
+  @ApiPropertyOptional() projectName: string | null;
+  @ApiPropertyOptional() clientId: string | null;
+  @ApiPropertyOptional() clientName: string | null;
+  @ApiPropertyOptional() subject: string | null;
+  @ApiPropertyOptional() bidClosingDate: string | null;
+  @ApiProperty() sealedBid: boolean;
+  @ApiPropertyOptional({ enum: RfqNdaScope }) ndaScope: RfqNdaScope | null;
+  @ApiProperty({ enum: RfqItemSource, description: 'Where the price-schedule materials come from' }) materialSource: RfqItemSource;
+  @ApiProperty({ type: [RfqRequisitionRefDto] }) requisitions: RfqRequisitionRefDto[];
+  @ApiProperty() itemCount: number;
+  @ApiProperty() vendorCount: number;
+  @ApiProperty({ description: 'Vendors that submitted their response' }) respondedCount: number;
+  @ApiPropertyOptional({ enum: RfqVendorStatus, description: "Vendor list: the signed-in vendor's own status" }) myStatus: RfqVendorStatus | null;
+  @ApiPropertyOptional({ description: "Vendor list: the signed-in vendor's rfq_vendors row" }) myRfqVendorId: string | null;
+  @ApiPropertyOptional() trackingId: string | null;
+  @ApiPropertyOptional() createdBy: string | null;
+  @ApiProperty() createdAt: Date;
+  @ApiProperty() updatedAt: Date;
+}
+
+export class RfqRevisionRefDto {
+  @ApiProperty() id: string;
+  @ApiProperty() revisionNo: number;
+  @ApiProperty({ enum: RfqStatus }) status: RfqStatus;
+  @ApiPropertyOptional() issuedAt: Date | null;
+}
+
 export class RfqResponseDto extends RfqListItemDto {
+  @ApiPropertyOptional() latestRevisionId: string | null;
+  @ApiProperty() latestRevisionNo: number;
+  @ApiPropertyOptional() previousRevisionId: string | null;
+  @ApiPropertyOptional() supersededAt: Date | null;
+  @ApiProperty({ type: [RfqRevisionRefDto], description: 'Every revision of this RFQ, newest first (buyer and readers)' })
+  revisions: RfqRevisionRefDto[];
   @ApiPropertyOptional() contactName: string | null;
   @ApiPropertyOptional() contactEmail: string | null;
   @ApiPropertyOptional() contactPhone: string | null;
-  @ApiPropertyOptional({ enum: RfqNdaScope }) ndaScope: RfqNdaScope | null;
-  @ApiPropertyOptional() vendorAddress: string | null;
   @ApiPropertyOptional() content: string | null;
   @ApiPropertyOptional() instructionsToBidders: string | null;
   @ApiPropertyOptional() scopeDescription: string | null;
@@ -166,22 +243,16 @@ export class RfqResponseDto extends RfqListItemDto {
   @ApiPropertyOptional() insuranceRequirements: string | null;
   @ApiPropertyOptional() packingMarking: string | null;
   @ApiPropertyOptional() commercialDocumentation: string | null;
-  @ApiPropertyOptional() quotedCurrency: string | null;
-  @ApiPropertyOptional() quotedAt: Date | null;
-  @ApiPropertyOptional() quotedBy: string | null;
-  @ApiPropertyOptional() issuedAt: Date | null;
+  @ApiPropertyOptional() additionalQualificationRequirements: string | null;
   @ApiPropertyOptional() issuedBy: string | null;
   @ApiProperty({ type: [RfqItemResponseDto] }) items: RfqItemResponseDto[];
-  @ApiProperty({ type: [RfqDocumentResponseDto] }) documents: RfqDocumentResponseDto[];
-  @ApiProperty({ type: [RfqOtherChargeResponseDto] }) otherCharges: RfqOtherChargeResponseDto[];
-  @ApiProperty({ type: [RfqChecklistItemResponseDto] }) checklist: RfqChecklistItemResponseDto[];
+  @ApiProperty({ type: [RfqDocumentResponseDto], description: "The buyer's package documents" }) documents: RfqDocumentResponseDto[];
   @ApiProperty({ type: [RfqComplianceResponseDto] }) compliances: RfqComplianceResponseDto[];
-  @ApiProperty({ type: [RfqDeviationResponseDto] }) deviations: RfqDeviationResponseDto[];
-  @ApiProperty({ description: 'Sum of the item totals plus other charges, in the quoted currency' }) quotedTotal: number | null;
-  @ApiProperty({ description: 'Sum of the item totals in USD' }) quotedTotalUsd: number | null;
+  @ApiProperty({ type: [RfqVendorEntryDto], description: 'The vendors (a vendor sees only itself)' }) vendors: RfqVendorEntryDto[];
+  @ApiProperty({ type: [RfqVendorResponseDetailDto], description: "Vendor responses (a vendor sees only its own)" })
+  responses: RfqVendorResponseDetailDto[];
   @ApiProperty({ type: [WorkflowEventResponseDto] }) history: WorkflowEventResponseDto[];
   @ApiPropertyOptional({ type: RfqPermissionsDto }) permissions: RfqPermissionsDto | null;
-  @ApiPropertyOptional({ type: () => RfqAcknowledgementResponseDto, nullable: true }) acknowledgement: RfqAcknowledgementResponseDto | null;
   @ApiPropertyOptional() updatedBy: string | null;
 }
 
@@ -191,14 +262,40 @@ export class RfqListResponseDto {
   @ApiProperty() page: number;
   @ApiProperty() limit: number;
   @ApiProperty() totalPages: number;
-  @ApiPropertyOptional({ type: () => [RfqGroupSummaryDto], description: 'With groupBy: the totals of the groups on this page (across every page)' })
+  @ApiPropertyOptional({ type: () => [RfqGroupSummaryDto], description: 'With groupBy: the totals of each group (across every page)' })
   groups?: RfqGroupSummaryDto[];
 }
 
 export class RfqGroupSummaryDto {
-  @ApiPropertyOptional({ nullable: true, description: 'The vendor or project id; null for RFQs with no vendor yet' }) key: string | null;
+  @ApiPropertyOptional({ nullable: true, description: 'The project id' }) key: string | null;
   @ApiProperty() total: number;
-  @ApiProperty({ description: 'Still open: draft, issued, acknowledged or quoted' }) open: number;
+  @ApiProperty({ description: 'Still open: draft or issued' }) open: number;
+}
+
+/** An RFQ and all its revisions (Revision History). */
+export class RfqRevisionHistoryDto {
+  @ApiProperty() masterId: string;
+  @ApiProperty() rfqNumber: string;
+  @ApiProperty() code: string;
+  @ApiProperty() latestRevisionId: string;
+  @ApiProperty() latestRevisionNo: number;
+  @ApiProperty({ type: [RfqListItemDto], description: 'Newest first' }) revisions: RfqListItemDto[];
+  @ApiProperty({ description: 'New Version is possible on the latest revision' }) canCreateRevision: boolean;
+}
+
+/** A user a vendor response can be shared with. */
+export class RfqShareRecipientOptionDto {
+  @ApiProperty() userId: string;
+  @ApiProperty() name: string;
+  @ApiProperty() email: string;
+  @ApiProperty({ type: [String], description: 'How the user relates to the RFQ requisitions, e.g. "Requester · MR 0002"' }) roles: string[];
+}
+
+export class RfqShareResultDto {
+  @ApiProperty() shareId: string;
+  @ApiProperty() includePrices: boolean;
+  @ApiProperty({ type: [String] }) sent: string[];
+  @ApiProperty({ type: [String] }) failed: string[];
 }
 
 // ── Sources for the RFQ editor ───────────────────────────────────────
@@ -214,6 +311,11 @@ export class RfqRequisitionOptionDto {
   @ApiProperty() itemCount: number;
   @ApiProperty() documentCount: number;
   @ApiPropertyOptional() approvedAt: Date | null;
+  @ApiProperty({ description: 'Requested quantity over all lines' }) requestedQty: number;
+  @ApiProperty({ description: 'Reserved by issued RFQs (In Progress)' }) inProgressQty: number;
+  @ApiProperty({ description: 'Quantity still open for a new RFQ (sum of line balances)' }) balanceQty: number;
+  @ApiProperty({ description: 'Lines with a balance left' }) openItemCount: number;
+  @ApiProperty({ description: 'No line has a balance left — no new RFQ can be raised from it' }) fullyAllocated: boolean;
 }
 
 export class RfqSourceItemDto {
@@ -226,8 +328,31 @@ export class RfqSourceItemDto {
   @ApiProperty() description: string;
   @ApiPropertyOptional() uom: string | null;
   @ApiProperty() mrQuantity: number;
-  @ApiProperty({ description: 'Already put out for quotation in other RFQs (cancelled ones excepted)' }) quotedElsewhere: number;
-  @ApiProperty({ description: 'Still open for quotation' }) balance: number;
+  @ApiProperty({ description: 'Stock on hand (no inventory module yet: 0)' }) stockOnHand: number;
+  @ApiProperty({ description: 'Reserved by other issued RFQs (In Progress)' }) quotedElsewhere: number;
+  @ApiProperty({ description: 'On purchase orders (no PO module yet: 0)' }) ordered: number;
+  @ApiProperty({ description: 'In other draft RFQs — informational, drafts reserve nothing' }) draftQty: number;
+  @ApiProperty({ description: 'Still open for quotation: requested − stock − in progress − ordered' }) balance: number;
+}
+
+/** One Material Master row offered for an RFQ price schedule. */
+export class RfqMaterialOptionDto {
+  @ApiProperty() materialId: string;
+  @ApiProperty() code: string;
+  @ApiProperty() description: string;
+  @ApiPropertyOptional() groupName: string | null;
+  @ApiPropertyOptional({ description: 'Material category — shown as Commodity' }) categoryName: string | null;
+  @ApiPropertyOptional() uom: string | null;
+  @ApiPropertyOptional() manufacturerName: string | null;
+  @ApiPropertyOptional() manufacturerPartNumber: string | null;
+}
+
+export class RfqMaterialOptionListDto {
+  @ApiProperty({ type: [RfqMaterialOptionDto] }) items: RfqMaterialOptionDto[];
+  @ApiProperty() total: number;
+  @ApiProperty() page: number;
+  @ApiProperty() limit: number;
+  @ApiProperty() totalPages: number;
 }
 
 export class RfqSourceComplianceDto {
@@ -295,6 +420,7 @@ export class RfqDefaultsDto {
   @ApiPropertyOptional() contactEmail: string | null;
   @ApiPropertyOptional() contactPhone: string | null;
   @ApiProperty({ type: [String] }) otherChargeTypes: string[];
+  @ApiProperty({ description: 'The RFQ number a new RFQ will most likely get (shown in the RFQ No. field; not reserved)' }) nextRfqNumber: string;
 }
 
 // ── RFQ Acknowledgement Form ─────────────────────────────────────────
@@ -303,6 +429,9 @@ export class RfqDefaultsDto {
 /** What the vendor's Acknowledgement Form shows: the RFQ, the form's defaults and any earlier answer. */
 export class RfqAcknowledgementFormDto {
   @ApiProperty() rfqId: string;
+  @ApiPropertyOptional({ description: "The signed-in vendor's rfq_vendors row" }) rfqVendorId: string | null;
+  @ApiPropertyOptional({ enum: RfqVendorStatus }) vendorStatus: RfqVendorStatus | null;
+  @ApiPropertyOptional({ enum: RfqNdaScope, description: 'Type of Bid' }) ndaScope: RfqNdaScope | null;
   @ApiProperty() rfqNumber: string;
   @ApiProperty() revisionNo: number;
   @ApiPropertyOptional() subject: string | null;
@@ -325,7 +454,7 @@ export class RfqAcknowledgementFormDto {
   @ApiPropertyOptional({ type: RfqAcknowledgementResponseDto, nullable: true }) acknowledgement: RfqAcknowledgementResponseDto | null;
 }
 
-/** The vendor's RFQs by stage (drives its menu). */
+/** The vendor's RFQs by stage (the counters on its RFQ list). */
 export class RfqVendorSummaryDto {
   @ApiProperty({ description: 'Issued, waiting for the Acknowledgement Form' }) awaitingAcknowledgement: number;
   @ApiProperty({ description: 'Acknowledged, response not submitted yet' }) acknowledged: number;

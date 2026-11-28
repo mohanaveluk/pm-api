@@ -691,7 +691,7 @@ export interface RfqIssuedData {
   /** YYYY-MM-DD */
   bidClosingDate: string | null;
   sealedBid: boolean;
-  /** "Technical", "Commercial", "Technical and Commercial" or null. */
+  /** Type of Bid: "Technical", "Commercial", "Technical and Commercial", "Budgetary", or null. */
   ndaScope: string | null;
   itemCount: number;
   /** The first lines (the email shows up to ten). */
@@ -723,7 +723,7 @@ function rfqDetails(d: RfqIssuedData): string {
     { label: 'Material Requisitions', value: or(d.requisitions.join(', ')) },
     { label: 'Items', value: `${d.itemCount} line${d.itemCount === 1 ? '' : 's'}` },
     { label: 'Sealed Bid', value: d.sealedBid ? badge('Yes', 'success') : badge('No', 'neutral') },
-    ...(d.ndaScope ? [{ label: 'Non-Disclosure Agreement', value: escapeHtml(d.ndaScope) }] : []),
+    ...(d.ndaScope ? [{ label: 'Type of Bid', value: escapeHtml(d.ndaScope) }] : []),
     { label: 'Contact Person', value: contact },
     { label: 'Tracking ID', value: `<span style="${st('mono')}">${or(d.trackingId)}</span>` },
   ]);
@@ -887,6 +887,179 @@ export const rfqResponseSubmittedTemplate = (d: RfqResponseSubmittedData): strin
     heroIconAlt: 'Response received',
     heroTitle: d.resubmitted ? 'Vendor Response Updated' : 'Vendor Response Received',
     heroSubtitle: `${d.vendorName} has responded to your Request for Quotation.`,
+    body,
+    supportEmail: d.supportEmail,
+  });
+};
+
+/* ───────────────────────── 8. Template: a vendor's response shared with material requisition users ───────────────────────── */
+
+export interface RfqSharedLine {
+  lineNumber: number;
+  itemCode: string;
+  description: string;
+  uom: string | null;
+  rfqQuantity: number;
+  /** 'Bid' | 'Not to Bid' | 'Not answered' */
+  bid: string;
+  deliveryDuration: string | null;
+  remarks: string | null;
+  /** Only when prices are included. */
+  unitPrice?: number | null;
+  totalPrice?: number | null;
+}
+
+export interface RfqSharedDeviation {
+  clauseNo: string;
+  rfqRequirement: string;
+  vendorDeviation: boolean;
+  justification: string | null;
+}
+
+export interface RfqResponseSharedData {
+  recipientName: string;
+  sharedByName: string;
+  sharedByEmail: string;
+  message: string | null;
+  rfqNumber: string;
+  revisionNo: number;
+  subject: string | null;
+  projectCode: string | null;
+  projectName: string | null;
+  requisitions: string[];
+  vendorName: string;
+  respondedAt: string | Date | null;
+  includePrices: boolean;
+  quotedCurrency: string | null;
+  quotedTotal: number | null;
+  lines: RfqSharedLine[];
+  compliant: number;
+  nonCompliant: number;
+  nonCompliantItems: Array<{ requirement: string; remarks: string | null }>;
+  technicalDeviations: RfqSharedDeviation[];
+  commercialDeviations: RfqSharedDeviation[];
+  checklistProvided: number;
+  checklistTotal: number;
+  qualificationDocuments: Array<{ name: string; url: string }>;
+  trackingId: string | null;
+  supportEmail?: string;
+}
+
+const MAX_SHARED_LINES = 50;
+
+function sharedLinesTable(d: RfqResponseSharedData): string {
+  if (!d.lines.length) return '';
+  const shown = d.lines.slice(0, MAX_SHARED_LINES);
+  const priceHead = d.includePrices
+    ? `<th class="em-muted em-surface" align="right" style="${css(STYLES.linesHead, { textAlign: 'right' })}">Unit Price${d.quotedCurrency ? ` (${escapeHtml(d.quotedCurrency)})` : ''}</th>
+       <th class="em-muted em-surface" align="right" style="${css(STYLES.linesHead, { textAlign: 'right' })}">Total</th>`
+    : '';
+  const rows = shown.map((l) => `<tr>
+      <td class="em-text em-line" style="${st('linesCell')}">${l.lineNumber}</td>
+      <td class="em-text em-line" style="${st('linesCell')}"><span class="em-link" style="${st('linesCode')}">${escapeHtml(l.itemCode)}</span><br />${escapeHtml(l.description)}</td>
+      <td class="em-heading em-line" style="${st('linesCell', 'linesNum')}">${escapeHtml(l.rfqQuantity)} ${escapeHtml(l.uom ?? '')}</td>
+      <td class="em-text em-line" style="${st('linesCell')}">${l.bid === 'Bid' ? badge('Bid', 'success') : l.bid === 'Not to Bid' ? badge('Not to Bid', 'danger') : badge('—', 'neutral')}</td>
+      <td class="em-text em-line" style="${st('linesCell')}">${or(l.deliveryDuration)}</td>
+      ${d.includePrices ? `<td class="em-heading em-line" style="${st('linesCell', 'linesNum')}">${money(l.unitPrice ?? null, null)}</td>
+      <td class="em-heading em-line" style="${st('linesCell', 'linesNum')}">${money(l.totalPrice ?? null, null)}</td>` : ''}
+    </tr>`).join('');
+  const more = d.lines.length - shown.length;
+  return `
+<table ${T}><tr><td style="${st('linesRow')}">
+  <p class="em-muted" style="${st('sectionTitle')}">Materials and quantities</p>
+  <table ${T}><tr><td class="em-surface em-line" style="${st('linesBox')}">
+    <table ${T}>
+      <tr>
+        <th class="em-muted em-surface" align="left" style="${st('linesHead')}">#</th>
+        <th class="em-muted em-surface" align="left" style="${st('linesHead')}">Material</th>
+        <th class="em-muted em-surface" align="right" style="${css(STYLES.linesHead, { textAlign: 'right' })}">RFQ Qty</th>
+        <th class="em-muted em-surface" align="left" style="${st('linesHead')}">Bid</th>
+        <th class="em-muted em-surface" align="left" style="${st('linesHead')}">Delivery</th>
+        ${priceHead}
+      </tr>
+      ${rows}
+    </table>
+  </td></tr></table>
+  ${more > 0 ? `<p class="em-muted" style="${st('impactNote')}">…and ${more} more line${more === 1 ? '' : 's'}.</p>` : ''}
+</td></tr></table>`;
+}
+
+function sharedDeviations(title: string, rows: RfqSharedDeviation[], requirementLabel = 'RFQ Requirement'): string {
+  if (!rows.length) return '';
+  const items = rows.map((r) => `<tr>
+      <td class="em-text em-line" style="${st('linesCell')}">${escapeHtml(r.clauseNo)}</td>
+      <td class="em-text em-line" style="${st('linesCell')}">${multiline(r.rfqRequirement)}</td>
+      <td class="em-text em-line" style="${st('linesCell')}">${r.vendorDeviation ? badge('Yes', 'danger') : badge('No', 'success')}</td>
+      <td class="em-text em-line" style="${st('linesCell')}">${multiline(r.justification)}</td>
+    </tr>`).join('');
+  return `
+<table ${T}><tr><td style="${st('linesRow')}">
+  <p class="em-muted" style="${st('sectionTitle')}">${title}</p>
+  <table ${T}><tr><td class="em-surface em-line" style="${st('linesBox')}">
+    <table ${T}>
+      <tr>
+        <th class="em-muted em-surface" align="left" style="${st('linesHead')}">Clause</th>
+        <th class="em-muted em-surface" align="left" style="${st('linesHead')}">${requirementLabel}</th>
+        <th class="em-muted em-surface" align="left" style="${st('linesHead')}">Deviation</th>
+        <th class="em-muted em-surface" align="left" style="${st('linesHead')}">Justification</th>
+      </tr>
+      ${items}
+    </table>
+  </td></tr></table>
+</td></tr></table>`;
+}
+
+/** Plain-text subject line (do not HTML-escape). */
+export const rfqResponseSharedSubject = (d: RfqResponseSharedData): string =>
+  `Vendor response shared: RFQ ${d.rfqNumber}${d.revisionNo ? ` Rev ${d.revisionNo}` : ''} — ${d.vendorName}`;
+
+export const rfqResponseSharedTemplate = (d: RfqResponseSharedData): string => {
+  const project = [d.projectCode, d.projectName].filter(Boolean).map(escapeHtml).join(' — ') || '—';
+  const nonCompliant = d.nonCompliantItems.length
+    ? `<br />${d.nonCompliantItems.map((n) => `• ${escapeHtml(n.requirement)}${n.remarks ? ` — <em>${escapeHtml(n.remarks)}</em>` : ''}`).join('<br />')}`
+    : '';
+  const docs = d.qualificationDocuments.length
+    ? d.qualificationDocuments.map((x) => `<a class="em-link" href="${escapeHtml(x.url)}" style="${st('tokenLink')}">${escapeHtml(x.name)}</a>`).join('<br />')
+    : '—';
+  const body = `
+              <p class="em-text" style="${css(STYLES.paragraph, { margin: 0 })}">
+                Hello ${escapeHtml(d.recipientName)},<br /><br />
+                <strong style="${st('strong')}">${escapeHtml(d.sharedByName)}</strong> has shared
+                <strong style="${st('strong')}">${escapeHtml(d.vendorName)}</strong>'s response to RFQ
+                <strong style="${st('strong')}">${escapeHtml(d.rfqNumber)}</strong> with you, for the material requisition${d.requisitions.length === 1 ? '' : 's'}
+                ${escapeHtml(d.requisitions.join(', ') || '—')}.
+              </p>
+              ${d.message ? callout('info', '💬', 'Message:', multiline(d.message), true) : ''}
+
+              ${detailsCard('Response', [
+                { label: 'RFQ', value: `<span style="${st('accent')}">${escapeHtml(d.rfqNumber)}</span> &nbsp;${badge(`Rev ${d.revisionNo}`, 'neutral')}` },
+                { label: 'Subject', value: or(d.subject) },
+                { label: 'Project', value: project },
+                { label: 'Vendor', value: escapeHtml(d.vendorName) },
+                { label: 'Submitted', value: d.respondedAt ? formatDate(d.respondedAt) : '—' },
+                ...(d.includePrices ? [{ label: 'Quotation Total', value: `<strong style="${st('strong')}">${money(d.quotedTotal, d.quotedCurrency)}</strong>` }] : []),
+                { label: 'Compliance', value: `${badge(`${d.compliant} compliant`, 'success')} ${d.nonCompliant ? badge(`${d.nonCompliant} not compliant`, 'danger') : ''}${nonCompliant}` },
+                { label: 'Checklist', value: `${d.checklistProvided} of ${d.checklistTotal} included` },
+                { label: 'Qualification Documents', value: docs },
+                { label: 'Tracking ID', value: `<span style="${st('mono')}">${or(d.trackingId)}</span>` },
+              ])}
+
+              ${sharedLinesTable(d)}
+              ${sharedDeviations('Technical deviations', d.technicalDeviations)}
+              ${sharedDeviations('Commercial deviations', d.commercialDeviations, 'Terms and Conditions')}
+
+              ${d.includePrices
+                ? callout('danger', '🔒', 'Commercially confidential.', 'This email includes the vendor\'s prices. Do not forward it outside the project team.')
+                : callout('info', 'ℹ️', 'Prices not included.', 'The vendor\'s prices were left out of this email.')}
+              ${callout('info', '✉️', 'Questions?', `Reply to ${mailto(d.sharedByEmail)}.`)}`;
+
+  return renderShell({
+    title: rfqResponseSharedSubject(d),
+    preheader: escapeHtml(`${d.sharedByName} shared ${d.vendorName}'s response to RFQ ${d.rfqNumber} with you.`),
+    heroIcon: THEME.heroIconRfq,
+    heroIconAlt: 'Vendor response',
+    heroTitle: 'Vendor Response Shared',
+    heroSubtitle: `${d.vendorName} — RFQ ${d.rfqNumber}`,
     body,
     supportEmail: d.supportEmail,
   });
