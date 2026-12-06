@@ -102,8 +102,10 @@ export class RfqShareService {
     }
 
     const includePrices = dto.includePrices === true;
-    if (includePrices && rfq.bidsSealed) {
-      throw new ConflictException('This is a sealed bid that has not been opened — its prices cannot be shared yet.');
+    if (includePrices && (rfq.bidsSealed || rfq.sealedVendorIds?.includes(rfqVendorId))) {
+      throw new ConflictException(rfq.bidsSealed
+        ? 'This is a sealed bid that has not been opened — its prices cannot be shared yet.'
+        : "This vendor's bid was not opened — its prices stay sealed on this revision.");
     }
     const shared = includePrices ? response : RfqShareService.withoutPrices(response);
     const message = (dto.message ?? '').trim() || null;
@@ -158,6 +160,8 @@ export class RfqShareService {
       quotedTotal: null,
       quotedTotalUsd: null,
       otherCharges: [],
+      optionalCharges: [],
+      optionalChargesTotal: null,
       quotes: r.quotes.map((q) => ({ ...q, unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null })),
     };
   }

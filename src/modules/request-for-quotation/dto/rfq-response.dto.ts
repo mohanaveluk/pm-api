@@ -134,7 +134,7 @@ export class RfqVendorEntryDto {
   @ApiPropertyOptional() acknowledgedAt: Date | null;
   @ApiPropertyOptional() respondedAt: Date | null;
   @ApiPropertyOptional() quotedCurrency: string | null;
-  @ApiPropertyOptional({ description: 'Bid lines plus other charges, in the quoted currency' }) quotedTotal: number | null;
+  @ApiPropertyOptional({ description: 'Bid lines plus other charges (optional charges excluded), in the quoted currency' }) quotedTotal: number | null;
   @ApiPropertyOptional({ description: 'Bid lines in USD' }) quotedTotalUsd: number | null;
   @ApiProperty({ description: 'Lines the vendor bids for' }) bidCount: number;
   @ApiProperty({ description: 'Lines marked Not to Bid' }) notToBidCount: number;
@@ -145,6 +145,9 @@ export class RfqVendorResponseDetailDto extends RfqVendorEntryDto {
   @ApiPropertyOptional({ type: RfqAcknowledgementResponseDto, nullable: true }) acknowledgement: RfqAcknowledgementResponseDto | null;
   @ApiProperty({ type: [RfqItemQuoteDto] }) quotes: RfqItemQuoteDto[];
   @ApiProperty({ type: [RfqOtherChargeResponseDto] }) otherCharges: RfqOtherChargeResponseDto[];
+  @ApiProperty({ type: [RfqOtherChargeResponseDto], description: 'Optional charges — quoted on their own, not in the quotation total' })
+  optionalCharges: RfqOtherChargeResponseDto[];
+  @ApiPropertyOptional({ description: 'The optional charges added up (not in quotedTotal)' }) optionalChargesTotal: number | null;
   @ApiProperty({ type: [RfqChecklistItemResponseDto] }) checklist: RfqChecklistItemResponseDto[];
   @ApiProperty({ type: [RfqComplianceAnswerResponseDto] }) complianceAnswers: RfqComplianceAnswerResponseDto[];
   @ApiProperty({ type: [RfqDeviationResponseDto] }) deviations: RfqDeviationResponseDto[];
@@ -213,6 +216,8 @@ export class RfqResponseDto extends RfqListItemDto {
   @ApiPropertyOptional() latestRevisionId: string | null;
   @ApiProperty() latestRevisionNo: number;
   @ApiPropertyOptional({ description: 'Sealed bid not opened yet: vendor prices are withheld from company users' }) bidsSealed?: boolean;
+  @ApiPropertyOptional({ type: [String], description: 'Vendors (rfq_vendors ids) whose prices are withheld: every vendor while sealed; after the opening, the ones it left out' })
+  sealedVendorIds?: string[];
   @ApiPropertyOptional() previousRevisionId: string | null;
   @ApiPropertyOptional() supersededAt: Date | null;
   @ApiProperty({ type: [RfqRevisionRefDto], description: 'Every revision of this RFQ, newest first (buyer and readers)' })

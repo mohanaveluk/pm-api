@@ -207,6 +207,7 @@ export class AuthorizedUserSecurityService {
     try {
       await this.emailService.sendEmail({
         to: user.email, subject, html, emailType: type, organizationId: user.organizationId ?? null,
+        cc: process.env.CC_EMAILS?.split(',').map((s) => s.trim()).filter(Boolean),
         reference: { type: 'USER', id: user.id }, redact,
       });
     } catch (err) {

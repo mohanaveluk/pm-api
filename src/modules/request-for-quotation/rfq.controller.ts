@@ -3,7 +3,7 @@ import {
   Optional, Patch, Post, Put, Query, Request, StreamableFile, UploadedFile, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { memoryStorage } from 'multer';
 import { JwtAuthGuard } from 'src/common/guards/jwt-auth.guard';
 import { RolesGuard } from 'src/common/guards/roles.guard';
@@ -12,7 +12,7 @@ import { ResponseDto } from 'src/common/dto/response.dto';
 import { ActiveProject, ProjectScoped } from '../project-context/project-context.guard';
 import { ActiveProjectContext, ProjectContextService } from '../project-context/project-context.service';
 import { RfqService } from './rfq.service';
-import { parseMaterialList } from './rfq-material-list.parser';
+import { buildMaterialListTemplate, parseMaterialList } from './rfq-material-list.parser';
 import { RfqActor } from './rfq-access.service';
 import { RfqVendorResponseService } from './rfq-vendor-response.service';
 import { RfqShareService } from './rfq-share.service';
@@ -73,7 +73,7 @@ export class RfqController {
   /** Audit row for a user-initiated read of an RFQ (sealed bids: whether prices were visible). */
   private async auditRead(req: any, rfq: RfqResponseDto, resourceType: 'RFQ' | 'RFQ_PDF'): Promise<void> {
     const vendor = req.user.isInternal === false && req.user.role === RFQ_VENDOR_ROLE;
-    const pricesVisible = vendor || !rfq.bidsSealed;
+    const pricesVisible = vendor || !(rfq.sealedVendorIds?.length ?? (rfq.bidsSealed ? 1 : 0));
     const eventType = resourceType === 'RFQ_PDF' ? RfqAccessEvent.RFQ_PDF_DOWNLOADED
       : rfq.sealedBid && rfq.status !== 'DRAFT' ? (pricesVisible ? RfqAccessEvent.PRICES_VIEWED : RfqAccessEvent.PRICES_RESTRICTED)
         : RfqAccessEvent.RFQ_OPENED;
@@ -125,14 +125,27 @@ export class RfqController {
   @Roles(...BUYERS)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Read an uploaded material list (.xlsx / .csv) into price-schedule lines (Budgetary RFQs, source Upload File)',
-    description: 'Header row: Item Code (optional), Description, UOM, Quantity. Nothing is saved — the lines are returned for the buyer to review.',
+    summary: 'Read an uploaded material list (.xlsx / .csv) into price-schedule lines (material source Upload File)',
+    description: 'Header row: Sr# | Material Name | Unit | RFQ Quantity (Item Code / Description / UOM / Quantity also read). Nothing is saved — the lines are returned for the buyer to review.',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody(uploadBody)
   @UseInterceptors(uploadFile())
   async parseMaterialList(@UploadedFile() file: Express.Multer.File) {
     return ResponseDto.success(await parseMaterialList(file));
+  }
+
+  @Get('material-list/template')
+  @Roles(...BUYERS)
+  @ApiOperation({ summary: 'The material list template (.xlsx): Sr# | Material Name | Unit | RFQ Quantity' })
+  @ApiResponse({ status: 200, description: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+  async materialListTemplate(@Request() req: any): Promise<StreamableFile> {
+    const buffer = await buildMaterialListTemplate();
+    req.res?.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    return new StreamableFile(buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: 'attachment; filename="RFQ-Material-List-Template.xlsx"', length: buffer.length,
+    });
   }
 
   @Get('requisition-options')
@@ -233,9 +246,16 @@ export class RfqController {
   @ApiOperation({ summary: 'Download the RFQ revision as a PDF (issued and later); a vendor gets its own response only' })
   @ApiResponse({ status: 200, description: 'application/pdf' })
   @ApiResponse({ status: 409, description: 'The RFQ is still a draft' })
-  async pdf(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<StreamableFile> {
+  @ApiQuery({ name: 'vendor', required: false, description: 'rfq_vendors id: the copy for this vendor only (company users)' })
+  @ApiQuery({ name: 'withResponse', required: false, description: 'With the vendor copy: include its response (default true)' })
+  async pdf(
+    @Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any,
+    @Query('vendor', new ParseUUIDPipe({ optional: true })) vendor?: string, @Query('withResponse') withResponse?: string,
+  ): Promise<StreamableFile> {
     await this.inProject(req, project, id);
-    const { fileName, buffer, rfq } = await this.service.pdf(req.user.organizationId, id, actorOf(req));
+    const { fileName, buffer, rfq } = await this.service.pdf(req.user.organizationId, id, actorOf(req), {
+      rfqVendorId: vendor ?? null, withResponse: withResponse !== 'false',
+    });
     await this.auditRead(req, rfq, 'RFQ_PDF');
     req.res?.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
     return new StreamableFile(buffer, { type: 'application/pdf', disposition: `attachment; filename="${fileName}"`, length: buffer.length });

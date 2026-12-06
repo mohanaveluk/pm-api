@@ -26,7 +26,7 @@ type Field = 'itemCode' | 'description' | 'uom' | 'quantity';
 /** Header text (lower case, letters and digits only) → field. */
 const HEADERS: Record<string, Field> = {
   itemcode: 'itemCode', code: 'itemCode', materialcode: 'itemCode', partno: 'itemCode', partnumber: 'itemCode', item: 'itemCode',
-  description: 'description', materialdescription: 'description', itemdescription: 'description', material: 'description',
+  description: 'description', materialname: 'description', materialdescription: 'description', itemdescription: 'description', material: 'description',
   uom: 'uom', unit: 'uom', unitofmeasure: 'uom', unitofmeasurement: 'uom', units: 'uom',
   quantity: 'quantity', qty: 'quantity', rfqqty: 'quantity', rfqquantity: 'quantity', requiredqty: 'quantity',
 };
@@ -45,7 +45,7 @@ export async function parseMaterialList(file: Express.Multer.File): Promise<RfqM
   const name = (file.originalname ?? '').toLowerCase();
   const isXlsx = name.endsWith('.xlsx');
   const isCsv = name.endsWith('.csv');
-  if (!isXlsx && !isCsv) throw new BadRequestException('Upload the material list as an Excel (.xlsx) or CSV file');
+  if (!isXlsx && !isCsv) throw new BadRequestException('Upload the material list as an Excel (.xlsx) or CSV file (a PDF is attached instead)');
 
   const workbook = new ExcelJS.Workbook();
   const stream = Readable.from(file.buffer);
@@ -73,9 +73,9 @@ export async function parseMaterialList(file: Express.Multer.File): Promise<RfqM
     if (fields.has('description') && fields.has('quantity')) { headerRow = r; columns = found; }
   }
   if (!headerRow) {
-    throw new BadRequestException('No header row found — name the columns Item Code (optional), Description, UOM and Quantity');
+    throw new BadRequestException('No header row found — use the template columns Sr# | Material Name | Unit | RFQ Quantity');
   }
-  if (![...columns.values()].includes('uom')) throw new BadRequestException('Add a UOM column (unit of measurement) to the material list');
+  if (![...columns.values()].includes('uom')) throw new BadRequestException('Add a Unit column (unit of measurement) to the material list');
 
   const items: RfqMaterialListRow[] = [];
   const errors: string[] = [];
@@ -91,8 +91,8 @@ export async function parseMaterialList(file: Express.Multer.File): Promise<RfqM
     const uom = values.uom ?? '';
     const qtyText = (values.quantity ?? '').replace(/,/g, '');
     const quantity = Number(qtyText);
-    const problem = !description ? 'enter the description'
-      : !uom ? 'enter the UOM'
+    const problem = !description ? 'enter the material name'
+      : !uom ? 'enter the unit'
         : !qtyText || !Number.isFinite(quantity) || quantity <= 0 ? 'enter a quantity greater than 0'
           : description.length > LIMITS.description ? `the description is longer than ${LIMITS.description} characters`
             : uom.length > LIMITS.uom ? `the UOM is longer than ${LIMITS.uom} characters`
@@ -103,6 +103,46 @@ export async function parseMaterialList(file: Express.Multer.File): Promise<RfqM
   }
   if (!items.length && !errors.length) throw new BadRequestException('The material list has no materials under the header row');
   return { items, errors };
+}
+
+/** Template columns of the material list (Sr# is for the reader only and is not imported). */
+export const MATERIAL_LIST_TEMPLATE_COLUMNS = ['Sr#', 'Material Name', 'Unit', 'RFQ Quantity'] as const;
+
+/** The material list template (.xlsx): the four columns and an instructions sheet — no sample rows to delete. */
+export async function buildMaterialListTemplate(): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Project Management';
+  const ws = wb.addWorksheet('Material List', { views: [{ state: 'frozen', ySplit: 1 }] });
+  ws.columns = [
+    { header: 'Sr#', key: 'sr', width: 8 },
+    { header: 'Material Name', key: 'name', width: 60 },
+    { header: 'Unit', key: 'unit', width: 12 },
+    { header: 'RFQ Quantity', key: 'qty', width: 16 },
+  ];
+  const header = ws.getRow(1);
+  header.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  header.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E79' } };
+  header.alignment = { vertical: 'middle' };
+  for (let r = 2; r <= MATERIAL_LIST_MAX_ROWS + 1; r++) {
+    const qty = ws.getCell(r, 4);
+    qty.dataValidation = {
+      type: 'decimal', operator: 'greaterThan', formulae: [0], allowBlank: true, showErrorMessage: true,
+      errorTitle: 'RFQ Quantity', error: 'Enter a quantity greater than 0',
+    };
+    qty.numFmt = '#,##0.###';
+  }
+  const help = wb.addWorksheet('Instructions');
+  help.getColumn(1).width = 110;
+  [
+    'How to fill the material list',
+    '1. Fill one material per row on the "Material List" sheet, below the header row. Do not rename or move the columns.',
+    '2. Sr#: running number, for your reference only (not imported).',
+    '3. Material Name: the material and its specification (required, up to 2000 characters).',
+    '4. Unit: unit of measurement, e.g. EA, M, KG, SET, LOT (required).',
+    '5. RFQ Quantity: the quantity to quote, greater than 0 (required).',
+    `6. Up to ${MATERIAL_LIST_MAX_ROWS} materials, file size up to 5 MB. Save as .xlsx (or .csv) and upload it in the RFQ Price Schedule.`,
+  ].forEach((line, i) => { const row = help.addRow([line]); if (i === 0) row.font = { bold: true, size: 13 }; });
+  return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
 /** Every cell shape ExcelJS returns (plain, rich text, formula result, hyperlink) as trimmed text. */

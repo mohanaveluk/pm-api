@@ -30,6 +30,15 @@ export class BidOpeningSession {
   @Column({ type: 'enum', enum: BidOpeningSessionStatus, default: BidOpeningSessionStatus.IN_PROGRESS })
   status: BidOpeningSessionStatus;
 
+  /**
+   * The vendor submissions (rfq_vendors ids) this opening releases, chosen by
+   * the authorizer who started it; the others stay sealed for good on this
+   * revision (their prices come back only through a new revision). Null on
+   * sessions from before the choice existed: every submission.
+   */
+  @Column({ type: 'json', nullable: true })
+  selectedVendorIds: string[] | null;
+
   /** The quorum at the start (minimum, or every assigned user). */
   @Column({ type: 'int' })
   requiredParticipants: number;

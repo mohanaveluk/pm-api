@@ -1,11 +1,12 @@
 import { Column, CreateDateColumn, Entity, Index, JoinColumn, OneToOne, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 import { User } from '../../user/entity/user.entity';
 
-// The Bid Opening Authorization Password of one user — separate from the
-// sign-in password, used only to authorize a sealed-bid opening. Holds only
-// hashes: the password (bcrypt), the current one-time code and the short-lived
-// reset ticket (keyed SHA-256). Set and reset through an OTP sent to the
-// signed-in user's own email; locked after repeated wrong passwords.
+// The bid-opening security state of one user: Validate User (a one-time code
+// sent to the user's own email, verified once — validatedAt), and the lockout
+// after wrong passwords at bid opening. Openings are authorized with the
+// sign-in password; passwordHash / passwordSetAt / the reset ticket belong to
+// the earlier separate Bid Opening Authorization Password and are no longer
+// written (a user who had set one counts as validated). Holds only hashes.
 @Entity('bid_opening_credentials')
 @Index('UQ_boc_user', ['userId'], { unique: true })
 export class BidOpeningCredential {
@@ -34,6 +35,10 @@ export class BidOpeningCredential {
 
   @Column({ type: 'datetime', nullable: true })
   lastAuthorizedAt: Date | null;
+
+  /** Validate User: when the user verified the email code (once). */
+  @Column({ type: 'datetime', nullable: true })
+  validatedAt: Date | null;
 
   // ── One-time code (set / forgot password) ──
 

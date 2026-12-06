@@ -166,14 +166,15 @@ export interface BidOpeningOtpMail {
   /** The one-time code — redacted in email_history by the sender. */
   code: string;
   expiresInMinutes: number;
-  purpose: 'set' | 'reset';
+  purpose: 'set' | 'reset' | 'validate';
   supportEmail?: string;
 }
 
 export const bidOpeningOtpSubject = (): string => 'Your Bid Opening Verification Code';
 
 export const bidOpeningOtpTemplate = (d: BidOpeningOtpMail): string => {
-  const what = d.purpose === 'set' ? 'set up your Bid Opening Authorization Password' : 'reset your Bid Opening Authorization Password';
+  const what = d.purpose === 'validate' ? 'validate your account as a bid opening authorizer'
+    : d.purpose === 'set' ? 'set up your Bid Opening Authorization Password' : 'reset your Bid Opening Authorization Password';
   const body = `
               <p class="em-text" style="${K.paragraph('0')}">Dear <strong style="${K.strong()}">${e(d.recipientName)}</strong>,</p>
               <p class="em-text" style="${K.paragraph()}">Use this code to ${what}:</p>
@@ -186,7 +187,7 @@ export const bidOpeningOtpTemplate = (d: BidOpeningOtpMail): string => {
     heroIcon: K.icons.lock,
     heroIconAlt: 'Verification code',
     heroTitle: 'Verification Code',
-    heroSubtitle: 'Bid Opening Authorization Password',
+    heroSubtitle: d.purpose === 'validate' ? 'Bid Opening — Validate User' : 'Bid Opening Authorization Password',
     body,
     supportEmail: d.supportEmail,
   });

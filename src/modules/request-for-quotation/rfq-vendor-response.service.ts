@@ -136,7 +136,8 @@ export class RfqVendorResponseService {
   static carriesPrices(dto: RfqVendorResponseDto): boolean {
     return (dto.items ?? []).some((p) => p.unitPrice != null || p.exchangeRate != null)
       || !!dto.quotedCurrency
-      || (dto.otherCharges ?? []).length > 0;
+      || (dto.otherCharges ?? []).length > 0
+      || (dto.optionalCharges ?? []).length > 0;
   }
 
   /**
@@ -258,11 +259,13 @@ export class RfqVendorResponseService {
       if (quotes.size) await manager.save(RfqVendorItemQuote, [...quotes.values()]);
       if (checklist.size) await manager.save(RfqVendorChecklistItem, [...checklist.values()]);
       if (answers.size) await manager.save(RfqVendorComplianceAnswer, [...answers.values()]);
-      if (dto.otherCharges !== undefined) {
-        await manager.delete(RfqVendorOtherCharge, { rfqVendorId: own.id });
-        for (const [index, c] of dto.otherCharges.entries()) {
+      for (const [list, isOptional] of [[dto.otherCharges, false], [dto.optionalCharges, true]] as const) {
+        if (list === undefined) continue;
+        await manager.delete(RfqVendorOtherCharge, { rfqVendorId: own.id, isOptional });
+        for (const [index, c] of list.entries()) {
           await manager.save(RfqVendorOtherCharge, manager.create(RfqVendorOtherCharge, {
-            organizationId, rfqVendorId: own.id, sequence: index + 1, title: c.title.trim(), description: c.description?.trim() || null, amount: c.amount,
+            organizationId, rfqVendorId: own.id, sequence: index + 1, title: c.title.trim(), description: c.description?.trim() || null,
+            amount: c.amount, isOptional,
           }));
         }
       }
