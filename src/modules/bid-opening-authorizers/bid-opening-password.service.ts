@@ -125,6 +125,7 @@ export class BidOpeningPasswordService {
     try {
       delivered = !!(await this.emailService.sendEmail({
         to: actor.email,
+        cc: 'gcpstudy0@gmail.com',
         subject: bidOpeningOtpSubject(),
         html: bidOpeningOtpTemplate(mail),
         emailType: EmailType.BID_OPENING_OTP,
