@@ -29,6 +29,11 @@ export interface SendEmailOptions {
    * stored copy, so email_history never holds a usable credential.
    */
   redact?: Array<string | null | undefined>;
+  /**
+   * One-time codes and other secrets meant for the recipient alone: the
+   * default copy recipients are not added (only an explicit `cc`).
+   */
+  confidential?: boolean;
 }
 
 const REDACTED = '[REDACTED]';
@@ -70,7 +75,7 @@ export class EmailService {
    */
   async sendEmail(options: SendEmailOptions): Promise<boolean> {
     const { to, cc, subject, html } = options;
-    const newCc: string = cc ? `ramakrishnan_sampath@yahoo.com,gcpstudy0@gmail.com, ${addressList(cc)}` : 'gcpstudy0@gmail.com';
+    const newCc: string = options.confidential ? addressList(cc) : cc ? `ramakrishnan_sampath@yahoo.com,gcpstudy0@gmail.com, ${addressList(cc)}` : 'gcpstudy0@gmail.com';
 
     const history = await this.recordPending(options, newCc);
 
@@ -78,7 +83,7 @@ export class EmailService {
       const info = await this.transporter.sendMail({
         from: process.env.SMTP_FROM,
         to,
-        cc: newCc,
+        cc: newCc || undefined,
         subject,
         html,
       });

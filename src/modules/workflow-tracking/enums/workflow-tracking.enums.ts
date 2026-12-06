@@ -19,6 +19,12 @@ export enum WorkflowEntityType {
   VENDOR               = 'VENDOR',
   // Users given or denied access to a project (entityId = the project).
   PROJECT_ASSIGNMENT   = 'PROJECT_ASSIGNMENT',
+  // Roles created in the Role Master (entityId = roles.id).
+  ROLE                 = 'ROLE',
+  // Who may open a project's sealed bids (entityId = bid_opening_authorizations.id).
+  BID_OPENING_AUTHORIZATION = 'BID_OPENING_AUTHORIZATION',
+  // A sealed-bid opening session of an RFQ revision (entityId = bid_opening_sessions.id).
+  BID_OPENING          = 'BID_OPENING',
 }
 
 // What happened. Free to grow as later stages are built.
@@ -55,6 +61,8 @@ export enum WorkflowAction {
   DECLINED       = 'DECLINED',
   QUOTED         = 'QUOTED',
   STATUS_CHANGED = 'STATUS_CHANGED',
+  // Sealed bids of an RFQ revision opened by the authorized quorum.
+  OPENED         = 'OPENED',
   LOCKED         = 'LOCKED',
   NOTIFIED       = 'NOTIFIED',
 }

@@ -39,7 +39,8 @@ async function bootstrap() {
     origin: true, // This allows requests from any origin
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     credentials: true,
-    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
+    // X-Project-Id: the active project the web app sends with every call (validated by ProjectContextGuard).
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Project-Id'],
     exposedHeaders: ['Content-Range', 'X-Content-Range'],
   });
 

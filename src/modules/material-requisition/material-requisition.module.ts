@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { UserProjectMappingModule } from '../user-project-mapping/user-project-mapping.module';
+import { ProjectContextModule } from '../project-context/project-context.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { MasterCodeCounter } from 'src/common/entities/master-code-counter.entity';
 import { MasterCodeService } from 'src/common/services/master-code.service';
@@ -27,6 +28,8 @@ import { RequisitionAllocationService } from '../request-for-quotation/requisiti
   imports: [
     // Which projects a requester may raise requisitions on.
     UserProjectMappingModule,
+    // The active project every requisition route works in.
+    ProjectContextModule,
     TypeOrmModule.forFeature([
       MaterialRequisition,
       MaterialRequisitionItem,

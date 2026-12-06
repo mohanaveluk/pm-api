@@ -63,6 +63,21 @@ export class RfqItemDto {
   @IsUUID('all', { message: 'Pick the material' })
   materialId?: string | null;
 
+  @ApiPropertyOptional({ description: 'Uploaded material list line (source FILE_UPLOAD): item code, optional' })
+  @ValidateIf((o: RfqItemDto) => o.source === RfqItemSource.FILE_UPLOAD && o.itemCode != null)
+  @IsString() @MaxLength(50)
+  itemCode?: string | null;
+
+  @ApiPropertyOptional({ description: 'Uploaded material list line (source FILE_UPLOAD): description' })
+  @ValidateIf((o: RfqItemDto) => o.source === RfqItemSource.FILE_UPLOAD)
+  @IsString() @IsNotEmpty({ message: 'Enter the description of each uploaded line' }) @MaxLength(2000)
+  description?: string | null;
+
+  @ApiPropertyOptional({ description: 'Uploaded material list line (source FILE_UPLOAD): unit of measurement' })
+  @ValidateIf((o: RfqItemDto) => o.source === RfqItemSource.FILE_UPLOAD)
+  @IsString() @IsNotEmpty({ message: 'Enter the UOM of each uploaded line' }) @MaxLength(50)
+  uom?: string | null;
+
   @ApiProperty({ example: 10, description: 'Up to what the requisition line still has open' })
   @Type(() => Number) @IsNumber({ maxDecimalPlaces: 3 }) @Min(0.001)
   rfqQuantity: number;

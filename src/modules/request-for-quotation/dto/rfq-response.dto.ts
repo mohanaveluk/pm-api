@@ -19,7 +19,7 @@ export class RfqItemResponseDto {
   @ApiPropertyOptional({ description: 'Null for a Material Master line' }) requisitionId: string | null;
   @ApiPropertyOptional() mrNumber: string | null;
   @ApiPropertyOptional() requisitionItemId: string | null;
-  @ApiProperty() materialId: string;
+  @ApiPropertyOptional({ description: 'Null for a line of an uploaded material list' }) materialId: string | null;
   @ApiProperty() itemCode: string;
   @ApiProperty() description: string;
   @ApiPropertyOptional() uom: string | null;
@@ -212,6 +212,7 @@ export class RfqRevisionRefDto {
 export class RfqResponseDto extends RfqListItemDto {
   @ApiPropertyOptional() latestRevisionId: string | null;
   @ApiProperty() latestRevisionNo: number;
+  @ApiPropertyOptional({ description: 'Sealed bid not opened yet: vendor prices are withheld from company users' }) bidsSealed?: boolean;
   @ApiPropertyOptional() previousRevisionId: string | null;
   @ApiPropertyOptional() supersededAt: Date | null;
   @ApiProperty({ type: [RfqRevisionRefDto], description: 'Every revision of this RFQ, newest first (buyer and readers)' })

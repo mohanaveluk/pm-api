@@ -1,8 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, EntityManager, In, Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { CustomLoggerService } from '../logger/custom-logger.service';
+import { NotificationCategory as PreferenceCategory, UserPreferencesService } from '../user-preferences/user-preferences.service';
 import { User } from '../user/entity/user.entity';
 import { EmailHistory } from 'src/shared/email/entities/email-history.entity';
 import { WorkflowEvent } from '../workflow-tracking/entities/workflow-event.entity';
@@ -81,9 +82,13 @@ const DOCUMENT_LABELS: Record<string, string> = {
   MATERIAL: 'Material',
   VENDOR: 'Vendor',
   PROJECT_ASSIGNMENT: 'Project Access',
+  ROLE: 'Role',
+  BID_OPENING_AUTHORIZATION: 'Bid Opening Authorizers',
+  BID_OPENING: 'Bid Opening',
 };
 
 const ACTION_PHRASES: Record<string, string> = {
+  OPENED: 'opened',
   CREATED: 'created',
   UPDATED: 'updated',
   SUBMITTED: 'submitted for review',
@@ -142,6 +147,12 @@ function linkFor(referenceType: string | null, referenceId: string | null): stri
       return `/rfqs/${referenceId}`;
     case 'PURCHASE_ORDER':
       return `/purchase-orders/${referenceId}`;
+    case 'ROLE':
+      return '/admin/roles';
+    case 'BID_OPENING_AUTHORIZATION':
+      return '/admin/bid-opening-authorizers';
+    case 'BID_OPENING':
+      return `/bid-opening/${referenceId}`;
     default:
       return null;
   }
@@ -178,7 +189,19 @@ export class NotificationService {
     @InjectRepository(EmailHistory) private readonly emailRepo: Repository<EmailHistory>,
     @InjectRepository(WorkflowEvent) private readonly eventRepo: Repository<WorkflowEvent>,
     private readonly logger: CustomLoggerService,
+    // Each user's notification preferences (global module; absent in narrow test setups).
+    @Optional() private readonly preferences?: UserPreferencesService,
   ) {}
+
+  /** Which preference switch governs a workflow step's in-app notification. */
+  static categoryOf(entityType: string, action: string): PreferenceCategory {
+    if (entityType === 'BID_OPENING' || entityType === 'BID_OPENING_AUTHORIZATION') return 'bidOpening';
+    if (['ASSIGNED', 'UNASSIGNED'].includes(action) || entityType === 'PROJECT_ASSIGNMENT') return 'assignment';
+    if (entityType === 'RFQ' || entityType === 'RFQ_APPROVAL') return 'rfq';
+    if (['APPROVED', 'APPROVAL_COMPLETED', 'REJECTED', 'RETURNED', 'REVIEWED', 'REVIEW_COMPLETED'].includes(action)
+      || entityType === 'MR_APPROVAL' || entityType === 'MR_REVIEW') return 'approval';
+    return 'general';
+  }
 
   // ── Writing ──────────────────────────────────────────────────────
 
@@ -339,7 +362,12 @@ export class NotificationService {
         else if (notifyEmails.includes(email)) candidates.add(u.id);
       }
     }
-    const userIds = [...candidates].filter((id) => id && id !== event.actorId);
+    let userIds = [...candidates].filter((id) => id && id !== event.actorId);
+    // Users who switched this kind of in-app notification off (Preferences) do not get it.
+    if (userIds.length && this.preferences) {
+      const wanted = await this.preferences.wantsInApp(userIds, NotificationService.categoryOf(event.entityType, event.action));
+      userIds = userIds.filter((id) => wanted.has(id));
+    }
     if (!userIds.length) return 0;
 
     const doc = DOCUMENT_LABELS[event.entityType] ?? humanizeType(event.entityType);

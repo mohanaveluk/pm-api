@@ -164,6 +164,7 @@ export class CloudStorageService {
       'application/msword',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'text/csv',
       'text/plain',
     ];
@@ -172,7 +173,7 @@ export class CloudStorageService {
 
     if (!allowedMimeTypes.includes(file.mimetype)) {
       throw new BadRequestException(
-        'Invalid file type. Only JPEG, PNG, GIF, and WebP images are allowed.'
+        'Invalid file type. Allowed: images (JPEG, PNG, GIF, WebP), PDF, Word, Excel (.xls, .xlsx), CSV and text files.'
       );
     }
 

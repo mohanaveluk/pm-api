@@ -15,7 +15,7 @@ import { RfqVendorChecklistItem } from './entities/rfq-vendor-checklist-item.ent
 import { RfqVendorComplianceAnswer } from './entities/rfq-vendor-compliance-answer.entity';
 import { RfqVendorDeviation } from './entities/rfq-vendor-deviation.entity';
 import {
-  RfqBidStatus, RfqDeviationCategory, RfqDocumentSection, RfqStatus, RfqVendorStatus,
+  PRICE_FREE_TYPES, RfqBidStatus, RfqDeviationCategory, RfqDocumentSection, RfqStatus, RfqVendorStatus,
 } from './enums/rfq.enums';
 import { RfqAcknowledgementDto, RfqDeviationDto, RfqDocumentDto, RfqVendorResponseDto } from './dto/rfq-request.dto';
 import {
@@ -23,6 +23,7 @@ import {
 } from './dto/rfq-response.dto';
 import { RfqAccessService, RfqActor } from './rfq-access.service';
 import { RfqNotificationService } from './rfq-notification.service';
+import { RfqShareService } from './rfq-share.service';
 import { RfqService } from './rfq.service';
 import { round, toAcknowledgement } from './rfq-mapper';
 
@@ -131,6 +132,13 @@ export class RfqVendorResponseService {
 
   // ── Response ─────────────────────────────────────────────────────
 
+  /** Whether a response payload carries any commercial value (unit price, exchange rate, currency, other charges). */
+  static carriesPrices(dto: RfqVendorResponseDto): boolean {
+    return (dto.items ?? []).some((p) => p.unitPrice != null || p.exchangeRate != null)
+      || !!dto.quotedCurrency
+      || (dto.otherCharges ?? []).length > 0;
+  }
+
   /**
    * Saves (and with `submit`, submits) the vendor's response. Partial bidding:
    * each line is BID (needs a unit price) or NOT_TO_BID (no price; left out of
@@ -150,6 +158,16 @@ export class RfqVendorResponseService {
       throw new ConflictException('Acknowledge this RFQ (RFQ Acknowledgement Form) before preparing your response.');
     }
     if (own.status === RfqVendorStatus.DECLINED) throw new ConflictException('You declined this RFQ — the response cannot be submitted.');
+    // Sealed bid: once the bid closing day is over the bids are about to be (or have been) opened — they are final.
+    if (rfq.sealedBid && rfq.bidClosingDate && String(rfq.bidClosingDate).slice(0, 10) < new Date().toISOString().slice(0, 10)) {
+      throw new ConflictException('The bid closing date has passed — sealed bids can no longer change.');
+    }
+
+    // Technical RFQ: the vendor quotes no prices at all — refused here, whatever the screen sends.
+    const priceFree = !!rfq.ndaScope && PRICE_FREE_TYPES.includes(rfq.ndaScope);
+    if (priceFree && RfqVendorResponseService.carriesPrices(dto)) {
+      throw new BadRequestException('Pricing is not allowed for a Technical RFQ.');
+    }
 
     // Prices, line by line.
     const items = new Map(rfq.items.map((i) => [i.id, i]));
@@ -221,10 +239,12 @@ export class RfqVendorResponseService {
       const undecided = all.filter((q) => !q?.bidStatus).length;
       if (undecided) missing.push(`Bid or Not to Bid for ${undecided} line${undecided === 1 ? '' : 's'}`);
       const bids = all.filter((q) => q?.bidStatus === RfqBidStatus.BID);
-      if (!bids.length && !undecided) missing.push('a price for at least one line (or decline the RFQ)');
-      const unpriced = bids.filter((q) => q!.unitPrice == null).length;
-      if (unpriced) missing.push(`the unit price of ${unpriced} line${unpriced === 1 ? '' : 's'} you bid for`);
-      if (bids.length && !currency) missing.push('the quoted currency');
+      if (!bids.length && !undecided) missing.push(priceFree ? 'a Bid on at least one line (or decline the RFQ)' : 'a price for at least one line (or decline the RFQ)');
+      if (!priceFree) {
+        const unpriced = bids.filter((q) => q!.unitPrice == null).length;
+        if (unpriced) missing.push(`the unit price of ${unpriced} line${unpriced === 1 ? '' : 's'} you bid for`);
+        if (bids.length && !currency) missing.push('the quoted currency');
+      }
       const unchecked = [...checklist.values()].filter((c) => c.provided == null).length;
       if (unchecked) missing.push(`${unchecked} checklist answer${unchecked === 1 ? '' : 's'}`);
       const unanswered = rfq.compliances.filter((c) => answers.get(c.id)?.compliant == null).length;
@@ -273,7 +293,9 @@ export class RfqVendorResponseService {
       const response = saved.responses.find((r) => r.id === own.id);
       const buyers = [rfq.createdBy, rfq.issuedBy].filter((e): e is string => !!e);
       if (response) {
-        void this.notifier.responseSubmitted(saved, response, organizationId, buyers, { userId: actor.userId, email: actor.email }, resubmitted)
+        // A sealed bid's prices stay out of the buyer's email too.
+        const mailed = saved.sealedBid ? RfqShareService.withoutPrices(response) : response;
+        void this.notifier.responseSubmitted(saved, mailed, organizationId, buyers, { userId: actor.userId, email: actor.email }, resubmitted)
           .catch(() => undefined);
       }
     }

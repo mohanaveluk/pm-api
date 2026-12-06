@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe,
-  Patch, Post, Put, Query, Request, StreamableFile, UploadedFile, UseGuards, UseInterceptors,
+  Optional, Patch, Post, Put, Query, Request, StreamableFile, UploadedFile, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
@@ -9,10 +9,15 @@ import { JwtAuthGuard } from 'src/common/guards/jwt-auth.guard';
 import { RolesGuard } from 'src/common/guards/roles.guard';
 import { Roles } from 'src/common/decorators/roles.decorator';
 import { ResponseDto } from 'src/common/dto/response.dto';
+import { ActiveProject, ProjectScoped } from '../project-context/project-context.guard';
+import { ActiveProjectContext, ProjectContextService } from '../project-context/project-context.service';
 import { RfqService } from './rfq.service';
+import { parseMaterialList } from './rfq-material-list.parser';
 import { RfqActor } from './rfq-access.service';
 import { RfqVendorResponseService } from './rfq-vendor-response.service';
 import { RfqShareService } from './rfq-share.service';
+import { RfqAccessAuditService, accessContextOf } from '../rfq-access-audit/rfq-access-audit.service';
+import { RfqAccessEvent } from '../rfq-access-audit/rfq-access-audit.enums';
 import { RFQ_BUYER_ROLES, RFQ_READER_ROLES, RFQ_VENDOR_ROLE } from './enums/rfq.enums';
 import {
   CreateRfqDto, RfqAcknowledgementDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto, RfqRequisitionOptionsQueryDto,
@@ -43,6 +48,10 @@ const idParam = ApiParam({ name: 'id', format: 'uuid', description: 'An RFQ revi
 
 @ApiTags('Requests for Quotation')
 @ApiBearerAuth('JWT-auth')
+// Company users work in their active project (X-Project-Id, validated on each call);
+// vendors are unaffected — they see the RFQs issued to their vendor.
+// Above UseGuards on purpose: class decorators apply bottom-up, so this runs after JwtAuthGuard / RolesGuard.
+@ProjectScoped()
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('rfqs')
 export class RfqController {
@@ -50,7 +59,32 @@ export class RfqController {
     private readonly service: RfqService,
     private readonly vendorResponses: RfqVendorResponseService,
     private readonly shares: RfqShareService,
+    private readonly projectContext: ProjectContextService,
+    @Optional() private readonly audit?: RfqAccessAuditService,
   ) {}
+
+  /** A company user's RFQ must belong to the active project (RECORD_IN_OTHER_PROJECT / 404 otherwise). */
+  private async inProject(req: any, project: ActiveProjectContext | undefined, id: string): Promise<void> {
+    if (!project) return; // vendors: the RFQ service decides
+    const projectId = await this.service.projectIdOf(req.user.organizationId, id);
+    await this.projectContext.assertRecordInProject(req.user, project, projectId, 'RFQ');
+  }
+
+  /** Audit row for a user-initiated read of an RFQ (sealed bids: whether prices were visible). */
+  private async auditRead(req: any, rfq: RfqResponseDto, resourceType: 'RFQ' | 'RFQ_PDF'): Promise<void> {
+    const vendor = req.user.isInternal === false && req.user.role === RFQ_VENDOR_ROLE;
+    const pricesVisible = vendor || !rfq.bidsSealed;
+    const eventType = resourceType === 'RFQ_PDF' ? RfqAccessEvent.RFQ_PDF_DOWNLOADED
+      : rfq.sealedBid && rfq.status !== 'DRAFT' ? (pricesVisible ? RfqAccessEvent.PRICES_VIEWED : RfqAccessEvent.PRICES_RESTRICTED)
+        : RfqAccessEvent.RFQ_OPENED;
+    await this.audit?.record({
+      organizationId: req.user.organizationId, eventType, rfqId: rfq.id, projectId: rfq.projectId ?? null,
+      userId: req.user.userId, userType: vendor ? 'VENDOR' : req.user.isInternal === false ? 'EXTERNAL' : 'INTERNAL', userEmail: req.user.email,
+      resourceType, resourceId: rfq.id, sealedBid: !!rfq.sealedBid,
+      bidOpeningStatus: rfq.sealedBid ? (rfq.bidsSealed ? 'SEALED' : 'OPENED') : null, pricesVisible,
+      ...accessContextOf(req),
+    });
+  }
 
   // ── Collection & editor sources (static routes before :id) ───────
 
@@ -64,7 +98,8 @@ export class RfqController {
   })
   @ApiBody({ type: CreateRfqDto })
   @ApiResponse({ status: 201, type: RfqResponseDto })
-  async create(@Body() dto: CreateRfqDto, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
+  async create(@Body() dto: CreateRfqDto, @Request() req: any, @ActiveProject() project?: ActiveProjectContext): Promise<ResponseDto<RfqResponseDto>> {
+    dto.projectId = this.projectContext.scopedProjectId(dto.projectId, project);
     return ResponseDto.created(await this.service.create(req.user.organizationId, dto, actorOf(req)), 'RFQ created successfully');
   }
 
@@ -72,7 +107,8 @@ export class RfqController {
   @Roles(...VIEWERS)
   @ApiOperation({ summary: 'List RFQs — one row per RFQ (its latest revision); a vendor sees the revisions issued to it' })
   @ApiResponse({ status: 200, type: RfqListResponseDto })
-  async findAll(@Query() query: RfqQueryDto, @Request() req: any): Promise<ResponseDto<RfqListResponseDto>> {
+  async findAll(@Query() query: RfqQueryDto, @Request() req: any, @ActiveProject() project?: ActiveProjectContext): Promise<ResponseDto<RfqListResponseDto>> {
+    if (project) query.projectId = project.projectId;
     return ResponseDto.success(await this.service.findAll(req.user.organizationId, query, actorOf(req)));
   }
 
@@ -80,15 +116,31 @@ export class RfqController {
   @Roles(...BUYERS)
   @ApiOperation({ summary: 'Defaults for a new RFQ (letter text, instructions, contact person)' })
   @ApiResponse({ status: 200, type: RfqDefaultsDto })
-  async defaults(@Request() req: any): Promise<ResponseDto<RfqDefaultsDto>> {
-    return ResponseDto.success(await this.service.defaults(actorOf(req), req.user.organizationId));
+  async defaults(@Request() req: any, @ActiveProject() project?: ActiveProjectContext): Promise<ResponseDto<RfqDefaultsDto>> {
+    // nextRfqNumber: the active project's next number (prefix + 7 digits).
+    return ResponseDto.success(await this.service.defaults(actorOf(req), req.user.organizationId, project));
+  }
+
+  @Post('material-list/parse')
+  @Roles(...BUYERS)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Read an uploaded material list (.xlsx / .csv) into price-schedule lines (Budgetary RFQs, source Upload File)',
+    description: 'Header row: Item Code (optional), Description, UOM, Quantity. Nothing is saved — the lines are returned for the buyer to review.',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(uploadBody)
+  @UseInterceptors(uploadFile())
+  async parseMaterialList(@UploadedFile() file: Express.Multer.File) {
+    return ResponseDto.success(await parseMaterialList(file));
   }
 
   @Get('requisition-options')
   @Roles(...BUYERS)
   @ApiOperation({ summary: 'Approved material requisitions an RFQ can be raised from' })
   @ApiResponse({ status: 200, type: [RfqRequisitionOptionDto] })
-  async requisitionOptions(@Query() query: RfqRequisitionOptionsQueryDto, @Request() req: any): Promise<ResponseDto<RfqRequisitionOptionDto[]>> {
+  async requisitionOptions(@Query() query: RfqRequisitionOptionsQueryDto, @Request() req: any, @ActiveProject() project?: ActiveProjectContext): Promise<ResponseDto<RfqRequisitionOptionDto[]>> {
+    if (project) query.projectId = project.projectId;
     return ResponseDto.success(await this.service.requisitionOptions(req.user.organizationId, query, actorOf(req)));
   }
 
@@ -96,8 +148,8 @@ export class RfqController {
   @Roles(...BUYERS)
   @ApiOperation({ summary: 'Lines (with open quantity), compliance items, deviations and documents of the given requisitions' })
   @ApiResponse({ status: 200, type: RfqRequisitionContentDto })
-  async requisitionContent(@Query() query: RfqRequisitionContentQueryDto, @Request() req: any): Promise<ResponseDto<RfqRequisitionContentDto>> {
-    return ResponseDto.success(await this.service.requisitionContent(req.user.organizationId, query, actorOf(req)));
+  async requisitionContent(@Query() query: RfqRequisitionContentQueryDto, @Request() req: any, @ActiveProject() project?: ActiveProjectContext): Promise<ResponseDto<RfqRequisitionContentDto>> {
+    return ResponseDto.success(await this.service.requisitionContent(req.user.organizationId, query, actorOf(req), project?.projectId));
   }
 
   @Get('material-options')
@@ -142,8 +194,11 @@ export class RfqController {
   @idParam
   @ApiOperation({ summary: 'Get an RFQ revision: the package, its vendors and the responses the caller may see, history and permissions' })
   @ApiResponse({ status: 200, type: RfqResponseDto })
-  async findOne(@Param('id', ParseUUIDPipe) id: string, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
-    return ResponseDto.success(await this.service.findOne(req.user.organizationId, id, actorOf(req)));
+  async findOne(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
+    await this.inProject(req, project, id);
+    const rfq = await this.service.findOne(req.user.organizationId, id, actorOf(req));
+    await this.auditRead(req, rfq, 'RFQ');
+    return ResponseDto.success(rfq);
   }
 
   @Get(':id/revisions')
@@ -151,7 +206,8 @@ export class RfqController {
   @idParam
   @ApiOperation({ summary: 'Revision History: every revision of the RFQ this revision belongs to, newest first' })
   @ApiResponse({ status: 200, type: RfqRevisionHistoryDto })
-  async revisions(@Param('id', ParseUUIDPipe) id: string, @Request() req: any): Promise<ResponseDto<RfqRevisionHistoryDto>> {
+  async revisions(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<ResponseDto<RfqRevisionHistoryDto>> {
+    await this.inProject(req, project, id);
     return ResponseDto.success(await this.service.revisionHistory(req.user.organizationId, id, actorOf(req)));
   }
 
@@ -166,7 +222,8 @@ export class RfqController {
   })
   @ApiResponse({ status: 201, type: RfqResponseDto })
   @ApiResponse({ status: 409, description: 'Not the latest revision, or the latest is still a draft' })
-  async createRevision(@Param('id', ParseUUIDPipe) id: string, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
+  async createRevision(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
+    await this.inProject(req, project, id);
     return ResponseDto.created(await this.service.createRevision(req.user.organizationId, id, actorOf(req)), 'New version created');
   }
 
@@ -176,8 +233,10 @@ export class RfqController {
   @ApiOperation({ summary: 'Download the RFQ revision as a PDF (issued and later); a vendor gets its own response only' })
   @ApiResponse({ status: 200, description: 'application/pdf' })
   @ApiResponse({ status: 409, description: 'The RFQ is still a draft' })
-  async pdf(@Param('id', ParseUUIDPipe) id: string, @Request() req: any): Promise<StreamableFile> {
-    const { fileName, buffer } = await this.service.pdf(req.user.organizationId, id, actorOf(req));
+  async pdf(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<StreamableFile> {
+    await this.inProject(req, project, id);
+    const { fileName, buffer, rfq } = await this.service.pdf(req.user.organizationId, id, actorOf(req));
+    await this.auditRead(req, rfq, 'RFQ_PDF');
     req.res?.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
     return new StreamableFile(buffer, { type: 'application/pdf', disposition: `attachment; filename="${fileName}"`, length: buffer.length });
   }
@@ -188,7 +247,9 @@ export class RfqController {
   @ApiOperation({ summary: 'Update the latest revision (a draft fully; once issued only its compliance requirements)' })
   @ApiBody({ type: UpdateRfqDto })
   @ApiResponse({ status: 200, type: RfqResponseDto })
-  async update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateRfqDto, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
+  async update(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Body() dto: UpdateRfqDto, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
+    await this.inProject(req, project, id);
+    if (dto.projectId !== undefined) dto.projectId = this.projectContext.scopedProjectId(dto.projectId, project);
     return ResponseDto.updated(await this.service.update(req.user.organizationId, id, dto, actorOf(req)), 'RFQ updated successfully');
   }
 
@@ -198,7 +259,8 @@ export class RfqController {
   @idParam
   @ApiOperation({ summary: 'Issue a draft revision: each selected vendor is emailed separately (delivery tracked per vendor)' })
   @ApiResponse({ status: 200, type: RfqResponseDto })
-  async issue(@Param('id', ParseUUIDPipe) id: string, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
+  async issue(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
+    await this.inProject(req, project, id);
     return ResponseDto.success(await this.service.issue(req.user.organizationId, id, actorOf(req)), 'RFQ issued to the vendors');
   }
 
@@ -210,8 +272,9 @@ export class RfqController {
   @ApiOperation({ summary: 'Send the RFQ email to one vendor again' })
   @ApiResponse({ status: 200, type: RfqVendorEntryDto })
   async resend(
-    @Param('id', ParseUUIDPipe) id: string, @Param('rfqVendorId', ParseUUIDPipe) rfqVendorId: string, @Request() req: any,
+    @Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Param('rfqVendorId', ParseUUIDPipe) rfqVendorId: string, @Request() req: any,
   ): Promise<ResponseDto<RfqVendorEntryDto>> {
+    await this.inProject(req, project, id);
     const entry = await this.service.resendVendorEmail(req.user.organizationId, id, rfqVendorId, actorOf(req));
     return ResponseDto.success(entry, entry.emailStatus === 'SENT' ? `RFQ sent to ${entry.vendorName}` : `The email to ${entry.vendorName} failed`);
   }
@@ -221,7 +284,8 @@ export class RfqController {
   @idParam
   @ApiOperation({ summary: 'Material requisition users a vendor response can be shared with (requesters, reviewers, approvers)' })
   @ApiResponse({ status: 200, type: [RfqShareRecipientOptionDto] })
-  async shareRecipients(@Param('id', ParseUUIDPipe) id: string, @Request() req: any): Promise<ResponseDto<RfqShareRecipientOptionDto[]>> {
+  async shareRecipients(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<ResponseDto<RfqShareRecipientOptionDto[]>> {
+    await this.inProject(req, project, id);
     return ResponseDto.success(await this.shares.recipients(req.user.organizationId, id, actorOf(req)));
   }
 
@@ -237,9 +301,10 @@ export class RfqController {
   @ApiBody({ type: RfqShareResponseDto })
   @ApiResponse({ status: 200, type: RfqShareResultDto })
   async share(
-    @Param('id', ParseUUIDPipe) id: string, @Param('rfqVendorId', ParseUUIDPipe) rfqVendorId: string,
+    @Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Param('rfqVendorId', ParseUUIDPipe) rfqVendorId: string,
     @Body() dto: RfqShareResponseDto, @Request() req: any,
   ): Promise<ResponseDto<RfqShareResultDto>> {
+    await this.inProject(req, project, id);
     const result = await this.shares.share(req.user.organizationId, id, rfqVendorId, dto, actorOf(req));
     const message = result.failed.length
       ? `Shared with ${result.sent.length}; ${result.failed.length} email(s) failed`
@@ -253,7 +318,8 @@ export class RfqController {
   @ApiOperation({ summary: 'Complete, approve or cancel the latest revision' })
   @ApiBody({ type: UpdateRfqStatusDto })
   @ApiResponse({ status: 200, type: RfqResponseDto })
-  async changeStatus(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateRfqStatusDto, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
+  async changeStatus(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Body() dto: UpdateRfqStatusDto, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
+    await this.inProject(req, project, id);
     return ResponseDto.updated(await this.service.changeStatus(req.user.organizationId, id, dto, actorOf(req)), 'RFQ status updated');
   }
 
@@ -261,7 +327,8 @@ export class RfqController {
   @Roles(...BUYERS)
   @idParam
   @ApiOperation({ summary: 'Delete a draft revision (a draft New Version returns the RFQ to the previous revision)' })
-  async remove(@Param('id', ParseUUIDPipe) id: string, @Request() req: any): Promise<ResponseDto<null>> {
+  async remove(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<ResponseDto<null>> {
+    await this.inProject(req, project, id);
     await this.service.remove(req.user.organizationId, id, actorOf(req));
     return ResponseDto.deleted('RFQ deleted successfully');
   }
@@ -273,7 +340,8 @@ export class RfqController {
   @idParam
   @ApiOperation({ summary: 'Vendor: my Vendor Master documents (always included in my response)' })
   @ApiResponse({ status: 200, type: [RfqVendorDocumentDto] })
-  async vendorDocuments(@Param('id', ParseUUIDPipe) id: string, @Request() req: any): Promise<ResponseDto<RfqVendorDocumentDto[]>> {
+  async vendorDocuments(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<ResponseDto<RfqVendorDocumentDto[]>> {
+    await this.inProject(req, project, id);
     return ResponseDto.success(await this.vendorResponses.vendorDocuments(req.user.organizationId, id, actorOf(req)));
   }
 
@@ -282,7 +350,8 @@ export class RfqController {
   @idParam
   @ApiOperation({ summary: 'Vendor: the RFQ Acknowledgement Form (the RFQ, my defaults and any acknowledgement given)' })
   @ApiResponse({ status: 200, type: RfqAcknowledgementFormDto })
-  async acknowledgementForm(@Param('id', ParseUUIDPipe) id: string, @Request() req: any): Promise<ResponseDto<RfqAcknowledgementFormDto>> {
+  async acknowledgementForm(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<ResponseDto<RfqAcknowledgementFormDto>> {
+    await this.inProject(req, project, id);
     return ResponseDto.success(await this.vendorResponses.acknowledgementForm(req.user.organizationId, id, actorOf(req)));
   }
 
@@ -294,8 +363,9 @@ export class RfqController {
   @ApiBody({ type: RfqAcknowledgementDto })
   @ApiResponse({ status: 200, type: RfqAcknowledgementFormDto })
   async acknowledge(
-    @Param('id', ParseUUIDPipe) id: string, @Body() dto: RfqAcknowledgementDto, @Request() req: any,
+    @Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Body() dto: RfqAcknowledgementDto, @Request() req: any,
   ): Promise<ResponseDto<RfqAcknowledgementFormDto>> {
+    await this.inProject(req, project, id);
     const form = await this.vendorResponses.acknowledge(req.user.organizationId, id, dto, actorOf(req));
     return ResponseDto.success(form, form.vendorStatus === 'DECLINED' ? 'RFQ declined' : 'RFQ acknowledged');
   }
@@ -310,8 +380,9 @@ export class RfqController {
   @ApiBody({ type: RfqVendorResponseDto })
   @ApiResponse({ status: 200, type: RfqResponseDto })
   async vendorResponse(
-    @Param('id', ParseUUIDPipe) id: string, @Body() dto: RfqVendorResponseDto, @Request() req: any,
+    @Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Body() dto: RfqVendorResponseDto, @Request() req: any,
   ): Promise<ResponseDto<RfqResponseDto>> {
+    await this.inProject(req, project, id);
     const saved = await this.vendorResponses.saveResponse(req.user.organizationId, id, dto, actorOf(req));
     return ResponseDto.updated(saved, dto.submit ? 'Response submitted' : 'Response saved');
   }
