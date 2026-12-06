@@ -1291,7 +1291,7 @@ export class RfqService implements OnModuleInit {
   private async prefixUsedByOtherProject(manager: EntityManager, organizationId: string, projectId: string, prefix: string): Promise<boolean> {
     const pattern = `^${prefix}[0-9]{${RFQ_NUMBER_DIGITS}}$`;
     const [row]: Array<{ mine: number | string | null; others: number | string | null }> = await manager.query(
-      'SELECT SUM(projectId = ?) AS mine, SUM(projectId <> ?) AS others FROM rfqs WHERE organizationId = ? AND isDeleted = 0 AND rfqNumber REGEXP ?',
+      'SELECT SUM(projectId = ?) AS mine, SUM(projectId <> ?) AS others FROM rfqs WHERE organizationId = ? AND is_deleted = 0 AND rfqNumber REGEXP ?',
       [projectId, projectId, organizationId, pattern],
     );
     const mine = Number(row?.mine ?? 0) > 0;
