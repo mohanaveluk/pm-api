@@ -35,7 +35,8 @@ export function toDocument(d: RfqDocument): RfqDocumentResponseDto {
 export function vendorTotals(v: RfqVendor): Pick<RfqVendorEntryDto, 'quotedTotal' | 'quotedTotalUsd' | 'bidCount' | 'notToBidCount'> {
   const quotes = v.quotes ?? [];
   const bids = quotes.filter((q) => q.bidStatus === RfqBidStatus.BID);
-  const charges = v.otherCharges ?? [];
+  // Optional charges stand alone: never part of the quotation total.
+  const charges = (v.otherCharges ?? []).filter((c) => !c.isOptional);
   const priced = bids.filter((q) => q.totalPrice != null);
   const usd = bids.filter((q) => q.totalPriceUsd != null);
   return {
@@ -85,6 +86,17 @@ export function toAcknowledgement(v: RfqVendor, docs: RfqDocument[]): RfqAcknowl
   };
 }
 
+const chargesOf = (v: RfqVendor, optional: boolean) => (v.otherCharges ?? [])
+  .filter((c) => !!c.isOptional === optional)
+  .slice().sort((a, b) => a.sequence - b.sequence)
+  .map((c) => ({ id: c.id, sequence: c.sequence, title: c.title, description: c.description ?? null, amount: Number(c.amount) }));
+
+/** The optional charges added up (null when there are none) — shown on their own, never in the quotation total. */
+export function optionalTotal(v: RfqVendor): number | null {
+  const list = (v.otherCharges ?? []).filter((c) => c.isOptional);
+  return list.length ? round(list.reduce((s, c) => s + Number(c.amount), 0)) : null;
+}
+
 /** One vendor's full response. `items` orders the quotes like the price schedule. */
 export function toResponseDetail(v: RfqVendor, items: RfqItem[], docs: RfqDocument[]): RfqVendorResponseDetailDto {
   const byItem = new Map((v.quotes ?? []).map((q) => [q.rfqItemId, q]));
@@ -104,8 +116,9 @@ export function toResponseDetail(v: RfqVendor, items: RfqItem[], docs: RfqDocume
         remarks: q?.remarks ?? null,
       };
     }),
-    otherCharges: (v.otherCharges ?? []).slice().sort((a, b) => a.sequence - b.sequence)
-      .map((c) => ({ id: c.id, sequence: c.sequence, title: c.title, description: c.description ?? null, amount: Number(c.amount) })),
+    otherCharges: chargesOf(v, false),
+    optionalCharges: chargesOf(v, true),
+    optionalChargesTotal: optionalTotal(v),
     checklist: (v.checklist ?? []).slice().sort((a, b) => a.sequence - b.sequence).map((c) => ({
       id: c.id, section: c.section, key: c.key, label: c.label, sequence: c.sequence,
       provided: c.provided ?? null, reason: c.reason ?? null,

@@ -539,6 +539,7 @@ export class BidOpeningAuthorizersService implements OnModuleInit {
       try {
         sent = !!(await this.emailService.sendEmail({
           to: inv.user.email,
+          cc: process.env.CC_EMAILS?.split(',').map((s) => s.trim()).filter(Boolean),
           subject: mail.subject,
           html: mail.html,
           emailType: mail.type,

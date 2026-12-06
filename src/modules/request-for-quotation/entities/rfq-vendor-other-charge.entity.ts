@@ -4,6 +4,8 @@ import { RfqVendor } from './rfq-vendor.entity';
 const decimal = { to: (v: number | null) => v, from: (v: string | null) => (v === null ? null : Number(v)) };
 
 // One extra charge in a vendor's quotation (freight, testing, packing, …).
+// An optional charge (isOptional) is quoted on its own: never added to the
+// quotation total — the buyer may take it or leave it.
 @Entity('rfq_vendor_other_charges')
 @Index('IDX_rfqvc_vendor', ['rfqVendorId', 'sequence'])
 export class RfqVendorOtherCharge {
@@ -32,6 +34,10 @@ export class RfqVendorOtherCharge {
 
   @Column({ type: 'decimal', precision: 18, scale: 4, transformer: decimal })
   amount: number;
+
+  /** Optional charge: listed separately, not counted in the quotation total. */
+  @Column({ default: false })
+  isOptional: boolean;
 
   @CreateDateColumn()
   createdAt: Date;

@@ -133,6 +133,7 @@ export class AuthService {
         organizationId: savedUser.organizationId ?? null,
         redact: [verificationCode],
         to: user.email,
+        cc: process.env.CC_EMAILS?.split(',').map((s) => s.trim()).filter(Boolean),
         subject: 'Verify Your Email Address',
         html: verifyEmailTemplate(verificationCode, user.uguid, user.first_name, domain),
       });
@@ -274,6 +275,7 @@ export class AuthService {
           organizationId: user.organizationId ?? null,
           redact: [verificationCode],
           to: user.email,
+          cc: process.env.CC_EMAILS?.split(',').map((s) => s.trim()).filter(Boolean),
           subject: 'Verify Your Email Address',
           html: verifyEmailTemplate(verificationCode, user.uguid, user.first_name, domain),
         });
@@ -544,6 +546,7 @@ export class AuthService {
         organizationId: user.organizationId ?? null,
         redact: [verificationCode],
         to: user.email,
+        cc: process.env.CC_EMAILS?.split(',').map((s) => s.trim()).filter(Boolean),
         subject: 'Verify Your Email Address',
         html: verifyEmailTemplate(verificationCode, user.uguid, user.first_name, "domain"),
       });
@@ -580,7 +583,7 @@ export class AuthService {
         organizationId: user.organizationId ?? null,
         redact: [verificationCode],
         to: user.email,
-        cc: 'gcpstudy0@gmail.com',
+        cc: process.env.CC_EMAILS?.split(',').map((s) => s.trim()).filter(Boolean),
         subject: 'Verify Your Email Address',
         html: verifyEmailTemplate(verificationCode, user.uguid, user.first_name, domain),
       });

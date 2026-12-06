@@ -16,12 +16,14 @@ import {
 } from './bid-opening-session.service';
 import { BidOpeningPasswordService, BidPasswordStatusDto, PasswordActor } from './bid-opening-password.service';
 import { accessContextOf } from '../rfq-access-audit/rfq-access-audit.service';
-import { BID_OPENING_ADMIN_ROLES, PASSWORD_PATTERN, PASSWORD_RULE_TEXT } from './enums/bid-opening.enums';
+import { BID_OPENING_ADMIN_ROLES } from './enums/bid-opening.enums';
 import {
   AuthorizationListResponseDto, AuthorizationProjectOptionDto, AuthorizationQueryDto, AuthorizationResponseDto,
   AuthorizationStatusDto, AuthorizedUsersDto, CreateAuthorizationDto, EligibleUsersDto, SearchQueryDto, UpdateAuthorizationDto,
 } from './dto/bid-opening-authorizers.dto';
-import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import {
+  ArrayMaxSize, ArrayUnique, IsArray, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -139,25 +141,22 @@ export class BidOpeningAuthorizersController {
 }
 
 class AuthorizeBidOpeningDto {
-  @ApiProperty({ description: 'Your Bid Opening Authorization Password (not the sign-in password)' })
+  @ApiProperty({ description: 'Your sign-in (account) password' })
   @IsString() @IsNotEmpty() @MaxLength(128)
   password: string;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'The vendor submissions (rfq_vendors ids) to open. Required to start an opening; when joining one in progress it must match its selection (or be left out).',
+  })
+  @IsOptional() @IsArray() @ArrayMaxSize(500) @ArrayUnique() @IsUUID('all', { each: true })
+  vendorIds?: string[];
 }
 
 class VerifyBidOtpDto {
   @ApiProperty({ example: '123456' })
   @IsString() @Matches(/^\d{6}$/, { message: 'Enter the 6-digit code' })
   code: string;
-}
-
-class SetBidPasswordDto {
-  @ApiProperty({ description: 'Ticket returned by verify-otp (single use, short-lived)' })
-  @IsString() @IsNotEmpty() @MaxLength(128)
-  resetTicket: string;
-
-  @ApiProperty({ description: PASSWORD_RULE_TEXT })
-  @IsString() @Matches(PASSWORD_PATTERN, { message: `The password must have ${PASSWORD_RULE_TEXT}` })
-  newPassword: string;
 }
 
 class BidOpeningListQueryDto {
@@ -212,14 +211,14 @@ export class BidOpeningController {
   }
 
   @Get('password')
-  @ApiOperation({ summary: 'Whether your Bid Opening Authorization Password is set / locked' })
+  @ApiOperation({ summary: 'Validate User status: whether you have validated (once) and whether authorizing is locked' })
   async passwordStatus(@Request() req: any): Promise<ResponseDto<BidPasswordStatusDto>> {
     return ResponseDto.success(await this.passwords.status(passwordActorOf(req)));
   }
 
   @Post('password/request-otp')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Email a 6-digit code to your own address (set or reset the Bid Opening Authorization Password)' })
+  @ApiOperation({ summary: 'Validate User: email a 6-digit code to your own address' })
   @ApiResponse({ status: 429, description: 'Wait before another code, or the hourly limit is reached' })
   async requestOtp(@Request() req: any) {
     return ResponseDto.success(await this.passwords.requestOtp(passwordActorOf(req), accessContextOf(req)), 'A verification code was sent to your email');
@@ -227,17 +226,9 @@ export class BidOpeningController {
 
   @Post('password/verify-otp')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Verify the code; returns a single-use ticket to set the password' })
+  @ApiOperation({ summary: 'Validate User: verify the code — you are validated for good and authorize openings with your sign-in password' })
   async verifyOtp(@Body() dto: VerifyBidOtpDto, @Request() req: any) {
-    return ResponseDto.success(await this.passwords.verifyOtp(passwordActorOf(req), dto.code, accessContextOf(req)), 'Code verified');
-  }
-
-  @Post('password')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Set the Bid Opening Authorization Password with a verified ticket' })
-  async setPassword(@Body() dto: SetBidPasswordDto, @Request() req: any) {
-    return ResponseDto.success(await this.passwords.setPassword(passwordActorOf(req), dto.resetTicket, dto.newPassword, accessContextOf(req)),
-      'Bid Opening Authorization Password saved');
+    return ResponseDto.success(await this.passwords.verifyOtp(passwordActorOf(req), dto.code, accessContextOf(req)), 'You are validated');
   }
 
   @Get(':rfqId')
@@ -253,16 +244,16 @@ export class BidOpeningController {
   @ProjectScoped()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Authorize the opening with your Bid Opening Authorization Password',
-    description: 'Each eligible authorizer counts once. The authorization that completes the quorum releases the prices immediately.',
+    summary: 'Authorize the opening of the selected vendor submissions with your sign-in password',
+    description: 'The first authorizer chooses the submissions; the others authorize that choice. Each eligible authorizer counts once. The authorization that completes the quorum releases the prices of the chosen submissions; the rest stay sealed on this revision.',
   })
   @ApiResponse({ status: 400, description: 'Wrong password' })
   @ApiResponse({ status: 403, description: 'Not an eligible authorizer, or the password is locked' })
-  @ApiResponse({ status: 409, description: 'Bid closing date not passed, already authorized, already opened, or password not set' })
+  @ApiResponse({ status: 409, description: 'Bid closing date not passed, already authorized, already opened, not validated, or a different vendor selection' })
   async authorize(@Param('rfqId', ParseUUIDPipe) rfqId: string, @Body() dto: AuthorizeBidOpeningDto, @Request() req: any, @ActiveProject() project?: ActiveProjectContext) {
     await this.inProject(req, project, rfqId);
-    const result = await this.sessions.authorize(req.user.organizationId, rfqId, dto.password, actorOf(req), accessContextOf(req));
-    return ResponseDto.success(result, result.stage === 'OPENED' ? 'Quorum met — the bid prices are released' : 'Your authorization was recorded');
+    const result = await this.sessions.authorize(req.user.organizationId, rfqId, dto.password, actorOf(req), accessContextOf(req), dto.vendorIds);
+    return ResponseDto.success(result, result.stage === 'OPENED' ? 'Bids opened — the prices of the selected vendors are released' : 'Your authorization was recorded');
   }
 }
 

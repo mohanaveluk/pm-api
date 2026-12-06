@@ -38,6 +38,8 @@ export interface BidOpeningSessionDto {
   startedAt: Date;
   openedBy: string | null;
   openedAt: Date | null;
+  /** The vendor submissions (rfq_vendors ids) the session opens; null = every submission (sessions from before the choice). */
+  selectedVendorIds: string[] | null;
 }
 
 /**
@@ -45,7 +47,7 @@ export interface BidOpeningSessionDto {
  * AWAITING_CLOSING — the bid closing date has not passed yet;
  * PENDING          — closed, no authorization yet;
  * IN_PROGRESS      — some authorizers have authorized, quorum not met;
- * OPENED           — quorum met, prices released.
+ * OPENED           — quorum met: the bids are opened (prices of the selected submissions released).
  */
 export type BidOpeningStage = 'AWAITING_CLOSING' | 'PENDING' | 'IN_PROGRESS' | 'OPENED';
 export const BID_OPENING_STAGES: BidOpeningStage[] = ['AWAITING_CLOSING', 'PENDING', 'IN_PROGRESS', 'OPENED'];
@@ -71,12 +73,27 @@ export interface BidOpeningListItemDto {
   openedAt: Date | null;
 }
 
+/** One vendor submission on the Bid Opening screen (never a price). */
+export interface BidOpeningSubmissionDto {
+  rfqVendorId: string;
+  vendorName: string;
+  vendorCode: string | null;
+  respondedAt: Date | null;
+  /** In the opening in progress / opened (false: left sealed). Null while no opening has started. */
+  selected: boolean | null;
+}
+
 export interface BidOpeningDetailDto extends BidOpeningListItemDto {
   /** Who has authorized the current (or released) opening — no secrets. */
   authorizations: Array<{ userId: string; name: string; userType: string; authorizedAt: Date }>;
   /** The project's eligible authorizers and whether each has authorized. */
   authorizers: Array<{ userId: string; name: string; userType: string; authorized: boolean; isMe: boolean }>;
-  hasPassword: boolean;
+  /** The signed-in user has done Validate User (once) — they authorize with their sign-in password. */
+  validated: boolean;
+  /** The submitted responses; the first authorizer chooses which to open. */
+  submissions: BidOpeningSubmissionDto[];
+  /** Chosen by the first authorizer: the others authorize this choice (null while no opening has started). */
+  selectedVendorIds: string[] | null;
   /** Why the signed-in user cannot authorize now (null when they can). */
   blockedReason: string | null;
 }
@@ -99,6 +116,7 @@ type ProjectGrants = Map<string, { authorization: BidOpeningAuthorization; eligi
 /** Statuses in which a sealed-bid revision can be opened (issued; not a draft, cancelled or superseded). */
 export const OPENABLE_RFQ_STATUSES = [RfqStatus.ISSUED, RfqStatus.COMPLETED, RfqStatus.APPROVED];
 const today = (): string => new Date().toISOString().slice(0, 10);
+const sameSet = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x) => b.includes(x));
 const fullName = (u: Pick<User, 'first_name' | 'last_name' | 'email'>): string =>
   [u.first_name, u.last_name].filter(Boolean).join(' ').trim() || u.email;
 const reference = (rfq: Pick<Rfq, 'rfqNumber' | 'revisionNo'>): string =>
@@ -237,7 +255,9 @@ export class BidOpeningSessionService implements OnModuleInit {
     const session = await this.currentSession(rfq.id);
     const participants = session ? await this.participantRepo.find({ where: { sessionId: session.id }, order: { authenticatedAt: 'ASC' } }) : [];
     const authorizedIds = new Set(participants.map((p) => p.userId));
-    const hasPassword = await this.passwords.hasPassword(actor.userId);
+    const validated = await this.passwords.isUserValidated(actor.userId);
+    const submitted = await this.submissionsOf(rfq.id);
+    const selection = session ? (session.selectedVendorIds ?? submitted.map((v) => v.id)) : null;
     if (audit) await this.auditFor(rfq, actor, RfqAccessEvent.BID_OPENING_VIEWED, ctx, true, null, session);
     return {
       ...row,
@@ -248,17 +268,26 @@ export class BidOpeningSessionService implements OnModuleInit {
           authorized: authorizedIds.has(g.userId), isMe: g.userId === actor.userId,
         }))
         .sort((a, b) => a.name.localeCompare(b.name)),
-      hasPassword,
-      blockedReason: BidOpeningSessionService.blockedReason(row, hasPassword),
+      validated,
+      submissions: submitted.map((v) => ({
+        rfqVendorId: v.id, vendorName: v.vendor?.vendorName ?? 'Vendor', vendorCode: v.vendor?.code ?? null,
+        respondedAt: v.respondedAt ?? null, selected: selection ? selection.includes(v.id) : null,
+      })),
+      selectedVendorIds: selection,
+      blockedReason: BidOpeningSessionService.blockedReason(row, validated, submitted.length),
     };
   }
 
   /**
-   * The signed-in authorizer authorizes the opening with their Bid Opening
-   * Authorization Password. When this completes the quorum the prices are
-   * released at once (same transaction).
+   * The signed-in authorizer authorizes the opening with their sign-in
+   * password (after Validate User). The first authorizer chooses the vendor
+   * submissions to open; the others authorize that same choice. When this
+   * completes the quorum the chosen prices are released at once (same
+   * transaction); the other submissions stay sealed on this revision for good.
    */
-  async authorize(organizationId: string, rfqId: string, password: string, actor: SessionActor, ctx: AccessContext): Promise<BidOpeningDetailDto> {
+  async authorize(
+    organizationId: string, rfqId: string, password: string, actor: SessionActor, ctx: AccessContext, vendorIds?: string[] | null,
+  ): Promise<BidOpeningDetailDto> {
     const rfq = await this.rfqRepo.findOne({ where: { id: rfqId, organizationId, isDeleted: false } });
     if (!rfq) throw new NotFoundException('RFQ not found');
     const refuse = async (reason: string, err: Error, event = RfqAccessEvent.AUTHORIZATION_FAILED): Promise<never> => {
@@ -287,15 +316,29 @@ export class BidOpeningSessionService implements OnModuleInit {
       await refuse('Already authorized', new ConflictException('You have already authorized this bid opening'));
     }
 
+    // The vendor submissions: chosen by the first authorizer, the same choice for the others.
+    const submittedIds = (await this.submissionsOf(rfq.id)).map((v) => v.id);
+    const wanted = vendorIds ? [...new Set(vendorIds)] : null;
+    if (wanted && wanted.some((id) => !submittedIds.includes(id))) {
+      await refuse('Unknown vendor submission', new BadRequestException('Choose only vendors that submitted a response on this revision.'));
+    }
+    if (running?.selectedVendorIds && wanted && !sameSet(wanted, running.selectedVendorIds)) {
+      await refuse('Different vendor selection', new ConflictException(
+        'The opening in progress covers a different choice of vendors — authorize that choice, or ask the buyer to cancel the opening.'));
+    }
+    if (!running && !wanted?.length) {
+      await refuse('No vendor selected', new BadRequestException('Select the vendor submissions to open.'));
+    }
+
     const check = await this.passwords.check(actor.userId, password);
-    if (check === 'not-set') {
-      await refuse('Password not set', new ConflictException('Set your Bid Opening Authorization Password first.'));
+    if (check === 'not-validated') {
+      await refuse('User not validated', new ConflictException('Validate your account first (Validate User — a one-time code sent to your email).'));
     }
     if (check === 'locked') {
       await refuse('Password locked', new ForbiddenException(
-        `Too many wrong passwords — the Bid Opening Authorization Password is locked for ${LOCKOUT_MINUTES} minutes. You can reset it with a code sent to your email.`));
+        `Too many wrong passwords — authorizing bid openings is locked for ${LOCKOUT_MINUTES} minutes.`));
     }
-    if (check === 'wrong') await refuse('Wrong password', new BadRequestException('The Bid Opening Authorization Password is incorrect.'));
+    if (check === 'wrong') await refuse('Wrong password', new BadRequestException('The password is incorrect — enter the password you sign in with.'));
 
     const { authorization, users } = eligible!;
     const me = await this.userRepo.findOneOrFail({ where: { id: actor.userId } });
@@ -316,7 +359,7 @@ export class BidOpeningSessionService implements OnModuleInit {
         current = await manager.save(BidOpeningSession, manager.create(BidOpeningSession, {
           organizationId, rfqId: rfq.id, projectId: rfq.projectId, authorizationId: authorization.id,
           status: BidOpeningSessionStatus.IN_PROGRESS, requiredParticipants: required, startedBy: actor.email, startedAt: new Date(),
-          trackingId: rfq.trackingId ?? null,
+          trackingId: rfq.trackingId ?? null, selectedVendorIds: wanted,
         }));
       }
       if (await manager.count(BidOpeningSessionParticipant, { where: { sessionId: current.id, userId: actor.userId } })) {
@@ -344,7 +387,8 @@ export class BidOpeningSessionService implements OnModuleInit {
     });
     if (created) {
       await this.record(rfq, actor, WorkflowAction.CREATED, null, BidOpeningSessionStatus.IN_PROGRESS, {
-        sessionId: session.id, requiredParticipants: session.requiredParticipants,
+        sessionId: session.id, requiredParticipants: session.requiredParticipants, selectedVendorIds: session.selectedVendorIds,
+        comments: `Opening of ${session.selectedVendorIds?.length ?? submittedIds.length} of ${submittedIds.length} vendor submission(s)`,
       });
     }
     await this.record(rfq, actor, WorkflowAction.APPROVED, BidOpeningSessionStatus.IN_PROGRESS,
@@ -358,7 +402,8 @@ export class BidOpeningSessionService implements OnModuleInit {
       });
       await this.record(rfq, actor, WorkflowAction.OPENED, BidOpeningSessionStatus.IN_PROGRESS, BidOpeningSessionStatus.OPENED, {
         sessionId: session.id, participants: distinct, requiredParticipants: session.requiredParticipants,
-        comments: 'Quorum met — the sealed bid prices are released',
+        selectedVendorIds: session.selectedVendorIds,
+        comments: `Bids opened — the prices of ${session.selectedVendorIds?.length ?? submittedIds.length} of ${submittedIds.length} vendor submission(s) are released; the rest stay sealed on this revision`,
       });
       this.logger.log(`Sealed bids of RFQ ${reference(rfq)} released after ${distinct} of ${session.requiredParticipants} authorizations`, BidOpeningSessionService.name);
     }
@@ -384,12 +429,20 @@ export class BidOpeningSessionService implements OnModuleInit {
     return Promise.all(rows.map((r) => this.toDto(r.id)));
   }
 
-  static blockedReason(row: Pick<BidOpeningListItemDto, 'stage' | 'authorizedByMe'>, hasPassword: boolean): string | null {
-    if (row.stage === 'OPENED') return 'The bids have been opened — the prices are released.';
+  static blockedReason(row: Pick<BidOpeningListItemDto, 'stage' | 'authorizedByMe'>, validated: boolean, submissions = 1): string | null {
+    if (row.stage === 'OPENED') return 'The bids have been opened.';
     if (row.stage === 'AWAITING_CLOSING') return 'The bids can be opened once the bid closing date has passed.';
     if (row.authorizedByMe) return 'You have already authorized this bid opening.';
-    if (!hasPassword) return 'Set your Bid Opening Authorization Password to authorize.';
+    if (!submissions) return 'No vendor has submitted a response on this revision.';
+    if (!validated) return 'Validate your account (Validate User) to authorize.';
     return null;
+  }
+
+  /** The vendors that submitted a response on the revision (the only ones an opening can release). */
+  private async submissionsOf(rfqId: string): Promise<RfqVendor[]> {
+    return this.rfqVendorRepo.find({
+      where: { rfqId, status: RfqVendorStatus.RESPONDED }, relations: { vendor: true }, order: { sequence: 'ASC' },
+    });
   }
 
   // ── helpers ──────────────────────────────────────────────────────
@@ -469,6 +522,7 @@ export class BidOpeningSessionService implements OnModuleInit {
       participants: participants.map((p) => ({ userId: p.userId, name: p.name, email: p.email, userType: p.userType, authenticatedAt: p.authenticatedAt })),
       quorumMet: new Set(participants.map((p) => p.userId)).size >= s.requiredParticipants,
       startedBy: s.startedBy, startedAt: s.startedAt, openedBy: s.openedBy ?? null, openedAt: s.openedAt ?? null,
+      selectedVendorIds: s.selectedVendorIds ?? null,
     };
   }
 

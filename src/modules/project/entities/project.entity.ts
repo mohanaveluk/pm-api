@@ -24,6 +24,7 @@ import { ProjectStatus } from '../enums/project.enums';
 @Index('IDX_project_org_status', ['organizationId', 'status'])
 @Index('IDX_project_org_client', ['organizationId', 'clientId'])
 @Index('IDX_project_org_name',   ['organizationId', 'projectName'])
+@Index('UQ_project_org_doc_prefix', ['organizationId', 'documentPrefix'], { unique: true })
 export class Project {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -47,6 +48,12 @@ export class Project {
   // like the other masters; immutable once the project exists.
   @Column({ length: 20 })
   code: string;
+
+  // Prefix of the project's document numbers (RFQ ONG0000001): usually the first
+  // 3 characters of the name. Assigned once, with the first number, and unique in
+  // the organization — a second "ONGC …" project gets another one. Never typed.
+  @Column({ type: 'varchar', length: 3, nullable: true })
+  documentPrefix: string | null;
 
   @Column({ length: 255 })
   projectName: string;

@@ -282,6 +282,10 @@ export class RfqVendorResponseDto {
   @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => RfqOtherChargeDto)
   otherCharges?: RfqOtherChargeDto[];
 
+  @ApiPropertyOptional({ type: [RfqOtherChargeDto], description: 'Optional charges (complete set; replaces the stored one) — not added to the quotation total' })
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => RfqOtherChargeDto)
+  optionalCharges?: RfqOtherChargeDto[];
+
   @ApiPropertyOptional({ type: [RfqChecklistAnswerDto] })
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => RfqChecklistAnswerDto)
   checklist?: RfqChecklistAnswerDto[];

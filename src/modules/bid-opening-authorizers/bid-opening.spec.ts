@@ -117,17 +117,20 @@ describe('BidOpeningPasswordService', () => {
     await expect(hourly.svc.requestOtp(actor, ctx)).rejects.toThrow(/Too many codes/);
   });
 
-  it('a wrong code counts; the last allowed wrong code burns it; a right code gives a single-use ticket', async () => {
+  it('Validate User: a wrong code counts; the last allowed wrong code burns it; a right code validates the user for good', async () => {
     const { svc, cred, email } = setup();
     await svc.requestOtp(actor, ctx);
-    const code = ((email.sendEmail.mock.calls[0] as unknown[])[0] as any).redact[0] as string;
+    const mail = (email.sendEmail.mock.calls[0] as unknown[])[0] as any;
+    expect(mail.html).toContain('validate your account');
+    const code = mail.redact[0] as string;
     const wrong = code === '000000' ? '000001' : '000000';
     await expect(svc.verifyOtp(actor, wrong, ctx)).rejects.toThrow(/incorrect/);
     expect(cred.otpAttempts).toBe(1);
-    const { resetTicket } = await svc.verifyOtp(actor, code, ctx);
-    expect(resetTicket).toBeTruthy();
+    const status = await svc.verifyOtp(actor, code, ctx);
+    expect(status.validated).toBe(true);
+    expect(cred.validatedAt).toBeInstanceOf(Date);
     expect(cred.otpHash).toBeNull();
-    expect(cred.resetTicketHash).not.toContain(resetTicket);
+    expect(cred.passwordHash).toBeNull(); // no second password is ever set
     await expect(svc.verifyOtp(actor, code, ctx)).rejects.toThrow(/expired or was already used/);
 
     const burnt = setup();
@@ -145,33 +148,22 @@ describe('BidOpeningPasswordService', () => {
     await expect(svc.verifyOtp(actor, code, ctx)).rejects.toThrow(/expired/);
   });
 
-  it('sets a bcrypt-hashed password with a verified ticket, once; not equal to the sign-in password', async () => {
+  it('checks the SIGN-IN password, only for a validated user; locks after 5 wrong passwords; a right one clears the counter', async () => {
     const loginHash = await bcrypt.hash('Login@Pass123', 4);
-    const { svc, cred, email } = setup({ loginHash });
-    await svc.requestOtp(actor, ctx);
-    const code = ((email.sendEmail.mock.calls[0] as unknown[])[0] as any).redact[0] as string;
-    const { resetTicket } = await svc.verifyOtp(actor, code, ctx);
-    await expect(svc.setPassword(actor, resetTicket, 'Login@Pass123', ctx)).rejects.toThrow(/different from your sign-in password/);
-    await expect(svc.setPassword(actor, 'forged', 'Bid@Opening123', ctx)).rejects.toThrow(/expired or was already used/);
-    await svc.setPassword(actor, resetTicket, 'Bid@Opening123', ctx);
-    expect(cred.passwordHash).not.toContain('Bid@Opening123');
-    expect(await bcrypt.compare('Bid@Opening123', cred.passwordHash)).toBe(true);
-    expect(cred.resetTicketHash).toBeNull();
-    await expect(svc.setPassword(actor, resetTicket, 'Another@Pass123', ctx)).rejects.toThrow(/expired or was already used/);
-  }, 60_000); // bcrypt with the production cost (12) is slow on a busy machine
-
-  it('locks after 5 wrong passwords; a right one clears the counter', async () => {
-    const hash = await bcrypt.hash('Bid@Opening123', 4);
-    const { svc, cred } = setup({ cred: { passwordHash: hash } });
+    expect(await setup({ loginHash }).svc.check('u1', 'Login@Pass123')).toBe('not-validated');
+    const { svc, cred } = setup({ loginHash, cred: { validatedAt: new Date() } });
     for (let i = 0; i < 4; i++) expect(await svc.check('u1', 'nope')).toBe('wrong');
     expect(await svc.check('u1', 'nope')).toBe('locked');
     expect(cred.lockedUntil).toBeInstanceOf(Date);
-    expect(await svc.check('u1', 'Bid@Opening123')).toBe('locked');
+    expect(await svc.check('u1', 'Login@Pass123')).toBe('locked');
     cred.lockedUntil = null;
-    expect(await svc.check('u1', 'Bid@Opening123')).toBe('ok');
+    expect(await svc.check('u1', 'Login@Pass123')).toBe('ok');
     expect(cred.failedAttempts).toBe(0);
-    expect(await setup().svc.check('u1', 'x')).toBe('not-set');
-  });
+    // Whoever had set the earlier separate password went through the same email code: validated.
+    const legacy = setup({ loginHash, cred: { passwordHash: await bcrypt.hash('Old@Bid123', 4) } });
+    expect(await legacy.svc.check('u1', 'Old@Bid123')).toBe('wrong');
+    expect(await legacy.svc.check('u1', 'Login@Pass123')).toBe('ok');
+  }, 60_000);
 });
 
 // ── Authorization and quorum release ────────────────────────────────
@@ -182,7 +174,7 @@ describe('BidOpeningSessionService.authorize', () => {
     validFrom: '2020-01-01', validUntil: null, user: { id: `u${i}`, first_name: `User${i}`, email: `u${i}@x.test`, is_active: 1, is_deleted: false }, ...o,
   });
 
-  function setup(opts: { rfq?: Record<string, unknown>; users?: unknown[]; check?: string; authorization?: Record<string, unknown> | null } = {}) {
+  function setup(opts: { rfq?: Record<string, unknown>; users?: unknown[]; check?: string; authorization?: Record<string, unknown> | null; submitted?: string[] } = {}) {
     const rfq = { id: 'r1', organizationId: ORG, projectId: 'p1', sealedBid: true, status: 'ISSUED', bidClosingDate: '2020-01-01', rfqNumber: 'RFQ-1', revisionNo: 0, trackingId: 'T1', ...(opts.rfq ?? {}) };
     const authorization = opts.authorization === null ? null : {
       id: 'auth-1', organizationId: ORG, projectId: 'p1', status: AuthorizationStatus.ACTIVE, validFrom: '2020-01-01', validUntil: null,
@@ -209,7 +201,8 @@ describe('BidOpeningSessionService.authorize', () => {
     };
     const workflow = { record: jest.fn(async () => undefined) };
     const audit = { record: jest.fn(async () => undefined) };
-    const passwords = { check: jest.fn(async () => opts.check ?? 'ok'), hasPassword: jest.fn(async () => true) };
+    const passwords = { check: jest.fn(async () => opts.check ?? 'ok'), isUserValidated: jest.fn(async () => true) };
+    const submitted = (opts.submitted ?? ['v1', 'v2', 'v3']).map((id, i) => ({ id, sequence: i + 1, status: 'RESPONDED', vendor: { vendorName: id } }));
     const svc = new BidOpeningSessionService(
       repo({ count: jest.fn(async (o: any) => sessionWhere(o.where).length), findOne: jest.fn(async (o: any) => sessionWhere(o.where)[0] ?? null) }) as any,
       repo({ count: jest.fn(async (o: any) => participants.filter((p) => p.sessionId === o.where.sessionId && p.userId === o.where.userId).length) }) as any,
@@ -218,7 +211,7 @@ describe('BidOpeningSessionService.authorize', () => {
       repo() as any,
       repo({ findOneOrFail: jest.fn(async (o: any) => ({ id: o.where.id, first_name: 'Me', email: `${o.where.id}@x.test` })) }) as any,
       repo({ findOne: jest.fn(async () => rfq) }) as any,
-      repo() as any,
+      repo({ find: jest.fn(async () => submitted) }) as any,
       { transaction: jest.fn(async (cb: (m: unknown) => unknown) => cb(manager)) } as any,
       logger as any, passwords as any, workflow as any, undefined, audit as any,
     );
@@ -231,11 +224,11 @@ describe('BidOpeningSessionService.authorize', () => {
 
   it('the third distinct authorization releases the prices at once — and only then', async () => {
     const { svc, sessions, workflow, events, as } = setup();
-    await svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx);
+    await svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx, ['v1', 'v3']);
     await svc.authorize(ORG, 'r1', 'pw', as('u2'), ctx);
-    expect(sessions[0]).toMatchObject({ status: BidOpeningSessionStatus.IN_PROGRESS, requiredParticipants: 3 });
+    expect(sessions[0]).toMatchObject({ status: BidOpeningSessionStatus.IN_PROGRESS, requiredParticipants: 3, selectedVendorIds: ['v1', 'v3'] });
     expect(events()).not.toContain(RfqAccessEvent.PRICES_RELEASED);
-    const res = await svc.authorize(ORG, 'r1', 'pw', as('u3'), ctx);
+    const res = await svc.authorize(ORG, 'r1', 'pw', as('u3'), ctx, ['v3', 'v1']); // the same choice, any order
     expect(res.stage).toBe('OPENED');
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).toMatchObject({ status: BidOpeningSessionStatus.OPENED, openedBy: 'u3@x.test' });
@@ -246,9 +239,18 @@ describe('BidOpeningSessionService.authorize', () => {
     await expect(svc.authorize(ORG, 'r1', 'pw', as('u4'), ctx)).rejects.toThrow(/already been opened/);
   });
 
+  it('the first authorizer chooses the submissions; the others authorize that choice only', async () => {
+    const { svc, participants, as } = setup();
+    await expect(svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx)).rejects.toThrow(/Select the vendor submissions/);
+    await expect(svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx, ['v9'])).rejects.toThrow(/submitted a response/);
+    await svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx, ['v2']);
+    await expect(svc.authorize(ORG, 'r1', 'pw', as('u2'), ctx, ['v1', 'v2'])).rejects.toThrow(/different choice of vendors/);
+    expect(participants).toHaveLength(1);
+  });
+
   it('one identity counts once', async () => {
     const { svc, participants, as } = setup();
-    await svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx);
+    await svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx, ['v1']);
     await expect(svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx)).rejects.toThrow(/already authorized/);
     expect(participants).toHaveLength(1);
   });
@@ -272,10 +274,10 @@ describe('BidOpeningSessionService.authorize', () => {
     await expect(setup({ authorization: null }).svc.authorize(ORG, 'r1', 'pw', setup().as('u1'), ctx)).rejects.toThrow(/no active bid opening authorization/);
   });
 
-  it('checks the bid-opening password: not set, wrong, locked — no authorization recorded', async () => {
-    for (const [check, err] of [['not-set', ConflictException], ['wrong', BadRequestException], ['locked', ForbiddenException]] as const) {
+  it('checks the sign-in password: not validated, wrong, locked — no authorization recorded', async () => {
+    for (const [check, err] of [['not-validated', ConflictException], ['wrong', BadRequestException], ['locked', ForbiddenException]] as const) {
       const { svc, participants, events, as } = setup({ check });
-      await expect(svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx)).rejects.toBeInstanceOf(err);
+      await expect(svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx, ['v1'])).rejects.toBeInstanceOf(err);
       expect(participants).toHaveLength(0);
       expect(events()).toEqual([RfqAccessEvent.AUTHORIZATION_FAILED]);
     }
@@ -283,13 +285,13 @@ describe('BidOpeningSessionService.authorize', () => {
 
   it('audit rows carry no password', async () => {
     const { svc, audit, as } = setup({ check: 'wrong' });
-    await expect(svc.authorize(ORG, 'r1', 'Secret@Value1', as('u1'), ctx)).rejects.toThrow();
+    await expect(svc.authorize(ORG, 'r1', 'Secret@Value1', as('u1'), ctx, ['v1'])).rejects.toThrow();
     expect(JSON.stringify(audit.record.mock.calls)).not.toContain('Secret@Value1');
   });
 
   it('needs enough eligible authorizers for the quorum', async () => {
     const { svc, as } = setup({ users: [eligible(1), eligible(2)] });
-    await expect(svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx)).rejects.toThrow(/2 eligible .* needs 3/);
+    await expect(svc.authorize(ORG, 'r1', 'pw', as('u1'), ctx, ['v1'])).rejects.toThrow(/2 eligible .* needs 3/);
   });
 
   it('counts external users from User Management (verified, active) and invited ones only once activated', async () => {
@@ -306,5 +308,40 @@ describe('BidOpeningSessionService.authorize', () => {
     (svc as any).accountRepo.find = jest.fn(async () => [{ userId: 'u4', activatedAt: new Date() }, { userId: 'u5', activatedAt: null }]);
     const { users } = await svc.eligibleParticipants(ORG, 'p1');
     expect(users.map((u) => u.userId).sort()).toEqual(['u1', 'u2', 'u4']);
+  });
+});
+
+// ── Prices after a partial opening ──────────────────────────────────
+
+describe('RFQ prices after the bid opening', () => {
+  const response = () => ({
+    vendors: [{ id: 'v1', quotedTotal: 10, quotedTotalUsd: 10 }, { id: 'v2', quotedTotal: 20, quotedTotalUsd: 20 }],
+    responses: [
+      { id: 'v1', quotedCurrency: 'USD', quotedTotal: 10, quotedTotalUsd: 10, otherCharges: [{ amount: 1 }], optionalCharges: [{ amount: 2 }], optionalChargesTotal: 2, quotes: [{ unitPrice: 5, totalPrice: 10 }] },
+      { id: 'v2', quotedCurrency: 'USD', quotedTotal: 20, quotedTotalUsd: 20, otherCharges: [], optionalCharges: [{ amount: 3 }], optionalChargesTotal: 3, quotes: [{ unitPrice: 4, totalPrice: 20 }] },
+    ],
+  }) as any;
+
+  it('hides only the vendors left out of the opening (and every price of theirs, optional charges too)', () => {
+    const r = RfqService.withoutVendorPrices(response(), new Set(['v2']));
+    expect(r.vendors[0].quotedTotal).toBe(10);
+    expect(r.responses[0].quotes[0].unitPrice).toBe(5);
+    expect(r.vendors[1].quotedTotal).toBeNull();
+    expect(r.responses[1]).toMatchObject({ quotedTotal: null, optionalCharges: [], optionalChargesTotal: null, otherCharges: [] });
+    expect(r.responses[1].quotes[0].unitPrice).toBeNull();
+    // No set: every vendor.
+    expect(RfqService.withoutVendorPrices(response()).responses.every((x: any) => x.quotedTotal === null)).toBe(true);
+  });
+
+  it('sealed: every vendor until opened; after, the ones the opening left out; an old opening (no choice) released all', async () => {
+    const svc = Object.create(RfqService.prototype) as any;
+    const rfq = { id: 'r1', sealedBid: true, status: 'ISSUED', vendors: [{ id: 'v1' }, { id: 'v2' }, { id: 'v3' }] };
+    svc.dataSource = { query: jest.fn(async () => []) };
+    expect(await svc.sealedVendorIds(rfq)).toBe('ALL');
+    svc.dataSource = { query: jest.fn(async () => [{ selectedVendorIds: '["v1","v3"]' }]) };
+    expect([...(await svc.sealedVendorIds(rfq))]).toEqual(['v2']);
+    svc.dataSource = { query: jest.fn(async () => [{ selectedVendorIds: null }]) };
+    expect((await svc.sealedVendorIds(rfq)).size).toBe(0);
+    expect((await svc.sealedVendorIds({ ...rfq, sealedBid: false })).size).toBe(0);
   });
 });

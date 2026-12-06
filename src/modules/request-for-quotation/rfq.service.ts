@@ -2,7 +2,7 @@ import {
   BadRequestException, ConflictException, Injectable, NotFoundException, OnModuleInit, Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, DataSource, EntityManager, In, Not, QueryRunner, Repository } from 'typeorm';
+import { Brackets, DataSource, EntityManager, In, IsNull, Not, QueryRunner, Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { MasterCodeService, MasterSequenceKey } from 'src/common/services/master-code.service';
 import { CloudStorageService } from 'src/common/services/cloud-storage.service';
@@ -37,7 +37,7 @@ import { RfqVendorDeviation } from './entities/rfq-vendor-deviation.entity';
 import {
   BUYER_DOCUMENT_SECTIONS, RFQ_COMPLIANCE_EDITABLE_STATUSES, RFQ_DEFAULT_CHECKLIST, RFQ_DEFAULT_CONTENT,
   RFQ_DEFAULT_INSTRUCTIONS, RFQ_DEFAULT_SUBJECT, RFQ_READER_ROLES, RFQ_RELEASED_STATUSES, RFQ_STATUS_TRANSITIONS,
-  AVAILABLE_ITEM_SOURCES, FILE_UPLOAD_TYPE_MESSAGE, RFQ_NUMBER_DIGITS, PURCHASE_ORDER_SOURCE_MESSAGE, RfqNdaScope as RfqTypeOfBid,
+  AVAILABLE_ITEM_SOURCES, RFQ_NUMBER_DIGITS, PURCHASE_ORDER_SOURCE_MESSAGE, RfqNdaScope as RfqTypeOfBid,
   RFQ_NUMBER_PATTERN, RFQ_RESERVING_STATUSES, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqItemSource, RfqStatus, RfqVendorStatus,
   RfqNdaScope, SEALED_BID_TYPES, SEALED_BID_TYPE_MESSAGE,
 } from './enums/rfq.enums';
@@ -159,7 +159,7 @@ export class RfqService implements OnModuleInit {
       contactEmail: me?.email ?? actor.email,
       contactPhone: me?.mobile || null,
       otherChargeTypes: RFQ_OTHER_CHARGE_TYPES,
-      nextRfqNumber: organizationId && project ? await this.previewRfqNumber(organizationId, project.projectId, project.projectName) : '',
+      nextRfqNumber: organizationId && project ? await this.previewRfqNumber(organizationId, project.projectId) : '',
     };
   }
 
@@ -541,45 +541,79 @@ export class RfqService implements OnModuleInit {
     });
     // Sealed bid: until the authorized quorum has opened the bids of this
     // revision, the company sees who responded but not one price (screens,
-    // PDF, shares). A vendor always sees its own prices.
-    response.bidsSealed = internal && await this.bidsStillSealed(rfq);
-    return response.bidsSealed ? RfqService.withoutVendorPrices(response) : response;
+    // PDF, shares). The opening releases only the vendors the authorizers chose;
+    // the others stay sealed on this revision. A vendor always sees its own prices.
+    if (!internal) return response;
+    const sealed = await this.sealedVendorIds(rfq);
+    response.bidsSealed = sealed === 'ALL';
+    response.sealedVendorIds = sealed === 'ALL' ? response.vendors.map((v) => v.id) : [...sealed];
+    return response.sealedVendorIds.length ? RfqService.withoutVendorPrices(response, new Set(response.sealedVendorIds)) : response;
   }
 
-  /** A sealed-bid revision (issued) whose bids no opening session has opened yet. */
-  private async bidsStillSealed(rfq: Rfq): Promise<boolean> {
-    if (!rfq.sealedBid || rfq.status === RfqStatus.DRAFT) return false;
+  /**
+   * Whose prices the company may not see on this revision: ALL while no opening
+   * session has opened a sealed bid; after the opening, the vendors it left out
+   * (an opening from before the vendor choice released everyone). Not a sealed
+   * bid, or a draft: nobody.
+   */
+  private async sealedVendorIds(rfq: Rfq): Promise<'ALL' | Set<string>> {
+    if (!rfq.sealedBid || rfq.status === RfqStatus.DRAFT) return new Set();
     try {
-      const rows = await this.dataSource.query(
-        "SELECT 1 FROM bid_opening_sessions WHERE rfqId = ? AND status = 'OPENED' LIMIT 1", [rfq.id]);
-      return !rows.length;
+      const rows: Array<{ selectedVendorIds: unknown }> = await this.dataSource.query(
+        "SELECT selectedVendorIds FROM bid_opening_sessions WHERE rfqId = ? AND status = 'OPENED' LIMIT 1", [rfq.id]);
+      if (!rows.length) return 'ALL';
+      const raw = rows[0].selectedVendorIds;
+      const selected = raw == null ? null : (typeof raw === 'string' ? JSON.parse(raw) : raw) as string[];
+      if (!selected) return new Set();
+      return new Set((rfq.vendors ?? []).map((v) => v.id).filter((id) => !selected.includes(id)));
     } catch {
-      return true;
+      return 'ALL';
     }
   }
 
-  /** Every vendor price removed (totals, line prices, other charges). */
-  static withoutVendorPrices(r: RfqResponseDto): RfqResponseDto {
+  /** The prices of the given vendors removed (totals, line prices, other and optional charges); every vendor when no set is given. */
+  static withoutVendorPrices(r: RfqResponseDto, only?: Set<string>): RfqResponseDto {
+    const hide = (id: string) => !only || only.has(id);
     return {
       ...r,
-      vendors: r.vendors.map((v) => ({ ...v, quotedTotal: null, quotedTotalUsd: null })),
-      responses: r.responses.map((x) => ({
-        ...x, quotedCurrency: null, quotedTotal: null, quotedTotalUsd: null, otherCharges: [],
+      vendors: r.vendors.map((v) => (hide(v.id) ? { ...v, quotedTotal: null, quotedTotalUsd: null } : v)),
+      responses: r.responses.map((x) => !hide(x.id) ? x : ({
+        ...x, quotedCurrency: null, quotedTotal: null, quotedTotalUsd: null, otherCharges: [], optionalCharges: [], optionalChargesTotal: null,
         quotes: x.quotes.map((q) => ({ ...q, unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null })),
       })),
     };
   }
 
-  /** The RFQ revision as a PDF — once issued (a draft is not a document yet). */
-  async pdf(organizationId: string, id: string, actor: RfqActor): Promise<{ fileName: string; buffer: Buffer; rfq: RfqResponseDto }> {
-    const rfq = await this.findOne(organizationId, id, actor);
-    if (rfq.status === RfqStatus.DRAFT) throw new ConflictException('A draft RFQ cannot be downloaded — issue it first.');
+  /**
+   * The RFQ revision as a PDF — once issued (a draft is not a document yet).
+   * The company may ask for one vendor's copy (rfqVendorId): addressed to that
+   * vendor, with its response (withResponse, default) or the RFQ alone. Sealed
+   * prices stay hidden exactly as on screen. A vendor always gets its own copy.
+   */
+  async pdf(
+    organizationId: string, id: string, actor: RfqActor, options: { rfqVendorId?: string | null; withResponse?: boolean } = {},
+  ): Promise<{ fileName: string; buffer: Buffer; rfq: RfqResponseDto }> {
+    const full = await this.findOne(organizationId, id, actor);
+    if (full.status === RfqStatus.DRAFT) throw new ConflictException('A draft RFQ cannot be downloaded — issue it first.');
+    const forVendor = full.permissions?.viewer !== 'VENDOR' && options.rfqVendorId ? options.rfqVendorId : null;
+    let rfq = full;
+    let vendorName: string | null = null;
+    if (forVendor) {
+      const vendor = full.vendors.find((v) => v.id === forVendor);
+      if (!vendor) throw new NotFoundException('This vendor is not on the RFQ');
+      vendorName = vendor.vendorName;
+      rfq = {
+        ...full,
+        vendors: [vendor],
+        responses: options.withResponse === false ? [] : full.responses.filter((r) => r.id === forVendor),
+      };
+    }
     const org = await this.dataSource.getRepository(Organization).findOne({
       where: { id: organizationId }, select: { id: true, organizationName: true },
     });
-    const buffer = await this.pdfService.render(rfq, org?.organizationName ?? null);
-    this.logger.log(`RFQ ${rfq.rfqNumber} Rev ${rfq.revisionNo} downloaded as PDF by ${actor.email}`, RfqService.name);
-    return { fileName: this.pdfService.fileName(rfq), buffer, rfq };
+    const buffer = await this.pdfService.render(rfq, org?.organizationName ?? null, { vendorCopy: !!forVendor });
+    this.logger.log(`RFQ ${rfq.rfqNumber} Rev ${rfq.revisionNo} downloaded as PDF by ${actor.email}${vendorName ? ` (copy for ${vendorName})` : ''}`, RfqService.name);
+    return { fileName: this.pdfService.fileName(rfq, vendorName), buffer, rfq };
   }
 
   // ── Buyer: create / update ───────────────────────────────────────
@@ -605,7 +639,7 @@ export class RfqService implements OnModuleInit {
     const saved = await this.masterCodeService.withGeneratedCode(organizationId, MasterSequenceKey.RFQ, async (code, queryRunner) => {
       const manager = queryRunner.manager;
       // Typed by the user, or the project's next number (ANT0000001).
-      const rfqNumber = blank(dto.rfqNumber) ?? await this.nextRfqNumber(queryRunner, organizationId, project.id, project.projectName);
+      const rfqNumber = blank(dto.rfqNumber) ?? await this.nextRfqNumber(queryRunner, organizationId, project.id);
       await this.assertNumberFree(manager, organizationId, rfqNumber, null);
 
       // The RFQ joins the workflow of the requisition it was raised from.
@@ -1183,36 +1217,102 @@ export class RfqService implements OnModuleInit {
     }
   }
 
-  /** Purchase Orders wait for their module; an uploaded material list is for Budgetary RFQs only. */
-  private assertSourceType(source: RfqItemSource, typeOfBid: RfqTypeOfBid | null): void {
+  /** Purchase Orders wait for their module. Every other source is open to every type of bid. */
+  private assertSourceType(source: RfqItemSource, _typeOfBid: RfqTypeOfBid | null): void {
     if (!AVAILABLE_ITEM_SOURCES.includes(source)) throw new BadRequestException(PURCHASE_ORDER_SOURCE_MESSAGE);
-    if (source === RfqItemSource.FILE_UPLOAD && typeOfBid !== RfqTypeOfBid.BUDGETARY) throw new BadRequestException(FILE_UPLOAD_TYPE_MESSAGE);
   }
 
   // ── RFQ numbers: project prefix + 7-digit sequence per project ──
 
   /** "ANT" for "Anthur Pharma": the first three letters / digits of the project name, upper case. */
   static rfqNumberPrefix(projectName: string | null | undefined): string {
-    const clean = (projectName ?? '').normalize('NFKD').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-    return clean ? clean.slice(0, 3).padEnd(3, 'X') : 'RFQ';
+    return RfqService.prefixCandidates(projectName)[0];
+  }
+
+  /**
+   * Prefixes to try for a project, best first: the first three characters of
+   * the name ("ONGC South Field Development" → ONG), the initials of its words
+   * (OSF), the first two characters with the initial of a later word (ONS, ONF,
+   * OND), the first character with two of a later word (OSO, OFI, ODE), then
+   * the first two characters with any letter / digit.
+   */
+  static prefixCandidates(projectName: string | null | undefined): string[] {
+    const words = (projectName ?? '').normalize('NFKD').toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+    const clean = words.join('');
+    if (!clean) return ['RFQ', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `RF${c}`)];
+    const head = clean.slice(0, 3).padEnd(3, 'X');
+    const out: string[] = [head];
+    const later = words.slice(1);
+    if (words.length >= 3) out.push(words.slice(0, 3).map((w) => w[0]).join(''));
+    for (const w of later) out.push(clean.slice(0, 2).padEnd(2, 'X') + w[0]);
+    for (const w of later) if (w.length >= 2) out.push(clean[0] + w.slice(0, 2));
+    for (const c of clean.slice(3)) out.push(clean.slice(0, 2).padEnd(2, 'X') + c);
+    for (const c of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') out.push(clean.slice(0, 2).padEnd(2, 'X') + c);
+    for (const a of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') for (const b of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') out.push(clean[0] + a + b);
+    return [...new Set(out)];
   }
 
   private static rfqNumberKey(projectId: string): string { return `RFQ_NO:${projectId}`; }
 
+  /**
+   * The project's document prefix. A stored one is kept for good. Otherwise the
+   * first candidate no other project of the organization uses — neither as its
+   * stored prefix nor in its RFQ numbers (numbers of projects created before
+   * prefixes were stored). With `assign` it is saved on the project (inside the
+   * create transaction; the unique index settles a race between two projects).
+   */
+  private async projectPrefix(manager: EntityManager, organizationId: string, projectId: string, assign: boolean): Promise<string> {
+    const project = await manager.findOne(Project, { where: { id: projectId, organizationId }, select: { id: true, projectName: true, documentPrefix: true } });
+    if (!project) throw new NotFoundException('Project not found');
+    if (project.documentPrefix) return project.documentPrefix;
+    const stored = await manager.find(Project, {
+      where: { organizationId, id: Not(projectId) }, select: { id: true, documentPrefix: true },
+    });
+    const takenByStored = new Set(stored.map((p) => p.documentPrefix).filter((p): p is string => !!p));
+    for (const candidate of RfqService.prefixCandidates(project.projectName)) {
+      if (takenByStored.has(candidate)) continue;
+      if (await this.prefixUsedByOtherProject(manager, organizationId, projectId, candidate)) continue;
+      if (!assign) return candidate;
+      try {
+        const saved = await manager.update(Project, { id: projectId, documentPrefix: IsNull() }, { documentPrefix: candidate });
+        if (saved.affected) return candidate;
+        // Assigned meanwhile by a parallel request.
+        const now = await manager.findOne(Project, { where: { id: projectId }, select: { id: true, documentPrefix: true } });
+        if (now?.documentPrefix) return now.documentPrefix;
+      } catch (err) {
+        if ((err as { code?: string })?.code !== 'ER_DUP_ENTRY') throw err;
+        // Another project took it in the same moment: try the next one.
+      }
+    }
+    throw new ConflictException('Could not find a free RFQ number prefix for the project — type the RFQ number');
+  }
+
+  /** Another project has an RFQ numbered <prefix><7 digits> (this project does not). */
+  private async prefixUsedByOtherProject(manager: EntityManager, organizationId: string, projectId: string, prefix: string): Promise<boolean> {
+    const pattern = `^${prefix}[0-9]{${RFQ_NUMBER_DIGITS}}$`;
+    const [row]: Array<{ mine: number | string | null; others: number | string | null }> = await manager.query(
+      'SELECT SUM(projectId = ?) AS mine, SUM(projectId <> ?) AS others FROM rfqs WHERE organizationId = ? AND isDeleted = 0 AND rfqNumber REGEXP ?',
+      [projectId, projectId, organizationId, pattern],
+    );
+    const mine = Number(row?.mine ?? 0) > 0;
+    const others = Number(row?.others ?? 0) > 0;
+    return others && !mine;
+  }
+
   /** What the next generated number will be (display only — not reserved). */
-  private async previewRfqNumber(organizationId: string, projectId: string, projectName: string): Promise<string> {
+  private async previewRfqNumber(organizationId: string, projectId: string): Promise<string> {
+    const prefix = await this.projectPrefix(this.dataSource.manager, organizationId, projectId, false);
     const seq = await this.masterCodeService.previewCode(organizationId, RfqService.rfqNumberKey(projectId), RFQ_NUMBER_DIGITS);
-    return RfqService.rfqNumberPrefix(projectName) + seq;
+    return prefix + seq;
   }
 
   /**
    * The project's next RFQ number, inside the create transaction (the counter
    * row is locked, so two buyers never get the same number). A number already
-   * taken — typed by hand, or by another project with the same prefix — is
-   * skipped.
+   * taken — typed by hand — is skipped.
    */
-  private async nextRfqNumber(queryRunner: QueryRunner, organizationId: string, projectId: string, projectName: string): Promise<string> {
-    const prefix = RfqService.rfqNumberPrefix(projectName);
+  private async nextRfqNumber(queryRunner: QueryRunner, organizationId: string, projectId: string): Promise<string> {
+    const prefix = await this.projectPrefix(queryRunner.manager, organizationId, projectId, true);
     for (let attempt = 0; attempt < 100; attempt++) {
       const seq = await this.masterCodeService.generateCode(queryRunner, organizationId, RfqService.rfqNumberKey(projectId), RFQ_NUMBER_DIGITS);
       const candidate = prefix + seq;

@@ -8,32 +8,29 @@ import { createHmac, randomInt } from 'crypto';
 import { CustomLoggerService } from '../logger/custom-logger.service';
 import { EmailService } from 'src/shared/email/email.service';
 import { EmailType } from 'src/shared/email/enums/email.enums';
-import {
-  bidOpeningOtpSubject, bidOpeningOtpTemplate, bidOpeningPasswordSetSubject, bidOpeningPasswordSetTemplate,
-} from 'src/shared/email/templates/bid-opening-authorizer-templates';
+import { bidOpeningOtpSubject, bidOpeningOtpTemplate } from 'src/shared/email/templates/bid-opening-authorizer-templates';
 import { User } from '../user/entity/user.entity';
 import { RfqAccessAuditService, AccessContext } from '../rfq-access-audit/rfq-access-audit.service';
 import { RfqAccessEvent } from '../rfq-access-audit/rfq-access-audit.enums';
 import { BidOpeningCredential } from './entities/bid-opening-credential.entity';
 import { BidOpeningAuthorizedUser } from './entities/bid-opening-authorized-user.entity';
 import { AuthorizedUserStatus } from './enums/bid-opening.enums';
-import { LOCKOUT_MINUTES, MAX_FAILED_ATTEMPTS, PASSWORD_PATTERN, PASSWORD_RULE_TEXT } from '../../common/security/password-policy';
-import { addMinutes, newToken, sameHash, hashToken } from '../../common/security/secure-tokens';
+import { LOCKOUT_MINUTES, MAX_FAILED_ATTEMPTS } from '../../common/security/password-policy';
+import { addMinutes, sameHash } from '../../common/security/secure-tokens';
 
 /** One-time code: lifetime, wrong tries per code, gap between sends, sends per hour. */
 export const OTP_MINUTES = 10;
 export const MAX_OTP_ATTEMPTS = 5;
 export const OTP_RESEND_SECONDS = 60;
 export const MAX_OTP_PER_HOUR = 5;
-/** After a verified code, the new password must be set within this time. */
-export const RESET_TICKET_MINUTES = 10;
-const BCRYPT_ROUNDS = 12;
 
 export interface PasswordActor { userId: string; email: string; name: string; organizationId: string; userType: string }
 
 export interface BidPasswordStatusDto {
-  hasPassword: boolean;
-  passwordSetAt: Date | null;
+  /** The user has validated (once) — they authorize openings with their sign-in password. */
+  validated: boolean;
+  validatedAt: Date | null;
+  /** Too many wrong passwords at bid opening: authorizing is paused until lockedUntil. */
   locked: boolean;
   lockedUntil: Date | null;
   /** When another code may be requested (null = now). */
@@ -42,7 +39,7 @@ export interface BidPasswordStatusDto {
   maskedEmail: string;
 }
 
-export type PasswordCheck = 'ok' | 'wrong' | 'locked' | 'not-set';
+export type PasswordCheck = 'ok' | 'wrong' | 'locked' | 'not-validated';
 
 export const maskEmail = (email: string): string => {
   const [name, domain] = (email ?? '').split('@');
@@ -51,18 +48,18 @@ export const maskEmail = (email: string): string => {
 };
 
 /**
- * Bid Opening Authorization Password — a second secret, independent of the
- * sign-in password, that an authorized bid opener enters to authorize the
- * opening of sealed bids.
+ * Bid opening authorization with the user's own sign-in password.
  *
- * - Only users holding an active bid-opening authorization have one.
- * - It is set (first time) and reset (forgotten) the same way: a 6-digit code
- *   is sent to the signed-in user's own email → the code is verified → a
- *   short-lived single-use ticket → the new password. The user is already
- *   signed in, so no address is ever looked up from input (no enumeration).
- * - Stored as a bcrypt hash; the code and the ticket only as keyed hashes.
- *   No plaintext password, code or ticket is logged, audited or kept.
- * - Wrong passwords lock it for LOCKOUT_MINUTES after MAX_FAILED_ATTEMPTS.
+ * - Validate User (once): a 6-digit code is sent to the signed-in user's own
+ *   email and verified — this proves the mailbox before the user may authorize
+ *   any opening. No separate bid-opening password is set (users found a second
+ *   password too much work).
+ * - Authorizing an opening: the user re-enters their sign-in password, checked
+ *   against the stored bcrypt hash of their account. Never logged or audited.
+ * - Wrong passwords at bid opening lock authorizing for LOCKOUT_MINUTES after
+ *   MAX_FAILED_ATTEMPTS (a counter of its own; sign-in is not affected).
+ * - Users who had set the earlier Bid Opening Authorization Password went
+ *   through the same email code, so they count as validated.
  */
 @Injectable()
 export class BidOpeningPasswordService {
@@ -76,6 +73,10 @@ export class BidOpeningPasswordService {
     @Optional() private readonly audit?: RfqAccessAuditService,
   ) {}
 
+  static isValidated(c: Pick<BidOpeningCredential, 'validatedAt' | 'passwordHash'> | null | undefined): boolean {
+    return !!(c?.validatedAt || c?.passwordHash);
+  }
+
   async status(actor: PasswordActor): Promise<BidPasswordStatusDto> {
     await this.assertBidOpener(actor);
     const c = await this.credentialRepo.findOne({ where: { userId: actor.userId } });
@@ -83,8 +84,8 @@ export class BidOpeningPasswordService {
     const locked = !!c?.lockedUntil && c.lockedUntil > now;
     const resendAt = c?.otpSentAt ? new Date(c.otpSentAt.getTime() + OTP_RESEND_SECONDS * 1000) : null;
     return {
-      hasPassword: !!c?.passwordHash,
-      passwordSetAt: c?.passwordSetAt ?? null,
+      validated: BidOpeningPasswordService.isValidated(c),
+      validatedAt: c?.validatedAt ?? c?.passwordSetAt ?? null,
       locked,
       lockedUntil: locked ? c!.lockedUntil : null,
       resendAvailableAt: resendAt && resendAt > now ? resendAt : null,
@@ -92,7 +93,7 @@ export class BidOpeningPasswordService {
     };
   }
 
-  /** Sends a one-time code to the signed-in user's own email (set or reset). */
+  /** Validate User, step 1: sends a one-time code to the signed-in user's own email. */
   async requestOtp(actor: PasswordActor, ctx: AccessContext): Promise<{ maskedEmail: string; expiresInSeconds: number; resendAfterSeconds: number }> {
     await this.assertBidOpener(actor);
     const now = new Date();
@@ -116,18 +117,14 @@ export class BidOpeningPasswordService {
       otpSentAt: now,
       otpRequestCount: sent + 1,
       otpWindowStartedAt: windowOpen ? c.otpWindowStartedAt : now,
-      // A new code cancels any ticket from an earlier one.
-      resetTicketHash: null,
-      resetTicketExpiresAt: null,
     });
-    const mail = { recipientName: actor.name, code, expiresInMinutes: OTP_MINUTES, purpose: c.passwordHash ? 'reset' as const : 'set' as const };
     let delivered = false;
     try {
       delivered = !!(await this.emailService.sendEmail({
         to: actor.email,
-        cc: 'gcpstudy0@gmail.com',
+        cc: process.env.CC_EMAILS?.split(',').map((s) => s.trim()).filter(Boolean),
         subject: bidOpeningOtpSubject(),
-        html: bidOpeningOtpTemplate(mail),
+        html: bidOpeningOtpTemplate({ recipientName: actor.name, code, expiresInMinutes: OTP_MINUTES, purpose: 'validate' }),
         emailType: EmailType.BID_OPENING_OTP,
         organizationId: actor.organizationId,
         fromUserId: actor.userId,
@@ -149,8 +146,8 @@ export class BidOpeningPasswordService {
     return { maskedEmail: maskEmail(actor.email), expiresInSeconds: OTP_MINUTES * 60, resendAfterSeconds: OTP_RESEND_SECONDS };
   }
 
-  /** Checks the code; a correct one is used up and exchanged for a short-lived ticket to set the password. */
-  async verifyOtp(actor: PasswordActor, code: string, ctx: AccessContext): Promise<{ resetTicket: string; expiresInSeconds: number }> {
+  /** Validate User, step 2: a correct code is used up and the user is validated for good. */
+  async verifyOtp(actor: PasswordActor, code: string, ctx: AccessContext): Promise<BidPasswordStatusDto> {
     await this.assertBidOpener(actor);
     const outcome = await this.dataSource.transaction(async (manager) => {
       const c = await manager.findOne(BidOpeningCredential, { where: { userId: actor.userId }, lock: { mode: 'pessimistic_write' } });
@@ -164,12 +161,10 @@ export class BidOpeningPasswordService {
           : { otpAttempts: attempts });
         return { ok: false as const, reason: spent ? 'spent' : 'wrong' };
       }
-      const ticket = newToken();
       await manager.update(BidOpeningCredential, { id: c.id }, {
-        otpHash: null, otpExpiresAt: null, otpAttempts: 0,
-        resetTicketHash: ticket.hash, resetTicketExpiresAt: addMinutes(now, RESET_TICKET_MINUTES),
+        otpHash: null, otpExpiresAt: null, otpAttempts: 0, validatedAt: c.validatedAt ?? now,
       });
-      return { ok: true as const, ticket: ticket.raw };
+      return { ok: true as const };
     });
     if (!outcome.ok) {
       await this.auditEvent(actor, RfqAccessEvent.OTP_FAILED, ctx, false, outcome.reason === 'wrong' ? 'Wrong code' : outcome.reason === 'spent' ? 'Too many wrong codes' : 'No valid code');
@@ -179,61 +174,23 @@ export class BidOpeningPasswordService {
           ? 'Too many wrong codes — request a new code.'
           : 'The code has expired or was already used — request a new code.');
     }
-    await this.auditEvent(actor, RfqAccessEvent.OTP_VERIFIED, ctx, true, null);
-    return { resetTicket: outcome.ticket, expiresInSeconds: RESET_TICKET_MINUTES * 60 };
-  }
-
-  /** Sets the password with a ticket from verifyOtp (single use). */
-  async setPassword(actor: PasswordActor, resetTicket: string, newPassword: string, ctx: AccessContext): Promise<BidPasswordStatusDto> {
-    await this.assertBidOpener(actor);
-    if (!PASSWORD_PATTERN.test(newPassword ?? '')) throw new BadRequestException(`The password must have ${PASSWORD_RULE_TEXT}.`);
-    const user = await this.userRepo.findOne({ where: { id: actor.userId }, select: { id: true, password: true } });
-    if (user?.password && await bcrypt.compare(newPassword, user.password)) {
-      throw new BadRequestException('Choose a password different from your sign-in password.');
-    }
-    const hash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
-    const firstTime = await this.dataSource.transaction(async (manager) => {
-      const c = await manager.findOne(BidOpeningCredential, { where: { userId: actor.userId }, lock: { mode: 'pessimistic_write' } });
-      const now = new Date();
-      if (!c?.resetTicketHash || !c.resetTicketExpiresAt || c.resetTicketExpiresAt <= now || !sameHash(c.resetTicketHash, hashToken(resetTicket ?? ''))) {
-        return null;
-      }
-      const first = !c.passwordHash;
-      await manager.update(BidOpeningCredential, { id: c.id }, {
-        passwordHash: hash, passwordSetAt: now, failedAttempts: 0, lockedUntil: null,
-        resetTicketHash: null, resetTicketExpiresAt: null,
-      });
-      return first;
-    });
-    if (firstTime === null) {
-      await this.auditEvent(actor, RfqAccessEvent.BID_PASSWORD_SET, ctx, false, 'Invalid or expired verification');
-      throw new BadRequestException('The verification has expired or was already used — request a new code.');
-    }
-    await this.auditEvent(actor, RfqAccessEvent.BID_PASSWORD_SET, ctx, true, null, { firstTime });
-    this.logger.log(`Bid opening authorization password ${firstTime ? 'set' : 'reset'} for user ${actor.userId}`, BidOpeningPasswordService.name);
-    void this.emailService.sendEmail({
-      to: actor.email,
-      subject: bidOpeningPasswordSetSubject({ recipientName: actor.name, changedAt: new Date(), firstTime }),
-      html: bidOpeningPasswordSetTemplate({ recipientName: actor.name, changedAt: new Date(), firstTime }),
-      emailType: EmailType.BID_OPENING_PASSWORD_SET,
-      organizationId: actor.organizationId,
-      fromUserId: actor.userId,
-      createdBy: actor.email,
-      reference: { type: 'BID_OPENING_PASSWORD', id: actor.userId },
-    }).catch((err) => this.logger.error(`Bid opening password confirmation email failed: ${err instanceof Error ? err.message : String(err)}`));
+    await this.auditEvent(actor, RfqAccessEvent.OTP_VERIFIED, ctx, true, null, { purpose: 'VALIDATE_USER' });
+    this.logger.log(`Bid opener ${actor.userId} validated`, BidOpeningPasswordService.name);
     return this.status(actor);
   }
 
   /**
-   * Checks the bid-opening password of a user (never the sign-in password).
-   * Wrong passwords count towards the lockout; a correct one clears it.
+   * Checks the user's SIGN-IN password for a bid opening (the user must have
+   * validated first). Wrong passwords count towards the bid-opening lockout;
+   * a correct one clears it.
    */
   async check(userId: string, password: string): Promise<PasswordCheck> {
     const c = await this.credentialRepo.findOne({ where: { userId } });
-    if (!c?.passwordHash) return 'not-set';
+    if (!c || !BidOpeningPasswordService.isValidated(c)) return 'not-validated';
     const now = new Date();
     if (c.lockedUntil && c.lockedUntil > now) return 'locked';
-    if (password && await bcrypt.compare(password, c.passwordHash)) {
+    const user = await this.userRepo.findOne({ where: { id: userId }, select: { id: true, password: true } });
+    if (password && user?.password && await bcrypt.compare(password, user.password)) {
       await this.credentialRepo.update({ id: c.id }, { failedAttempts: 0, lockedUntil: null, lastAuthorizedAt: now });
       return 'ok';
     }
@@ -243,15 +200,17 @@ export class BidOpeningPasswordService {
       failedAttempts: lock ? 0 : failed,
       lockedUntil: lock ? addMinutes(now, LOCKOUT_MINUTES) : null,
     });
-    if (lock) this.logger.warn(`Bid opening password of user ${userId} locked after ${failed} wrong attempts`);
+    if (lock) this.logger.warn(`Bid opening authorization of user ${userId} locked after ${failed} wrong passwords`);
     return lock ? 'locked' : 'wrong';
   }
 
-  async hasPassword(userId: string): Promise<boolean> {
-    return !!(await this.credentialRepo.findOne({ where: { userId }, select: { id: true, passwordHash: true } }))?.passwordHash;
+  async isUserValidated(userId: string): Promise<boolean> {
+    return BidOpeningPasswordService.isValidated(
+      await this.credentialRepo.findOne({ where: { userId }, select: { id: true, passwordHash: true, validatedAt: true } }),
+    );
   }
 
-  /** Only users holding a bid-opening authorization (any project of their organization) have this password. */
+  /** Only users holding a bid-opening authorization (any project of their organization) validate. */
   private async assertBidOpener(actor: PasswordActor): Promise<void> {
     const grants = await this.grantRepo.count({
       where: { organizationId: actor.organizationId, userId: actor.userId, status: AuthorizedUserStatus.ACTIVE },

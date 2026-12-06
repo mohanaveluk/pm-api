@@ -213,10 +213,13 @@ function documentRows(docs: RfqDocumentResponseDto[]): TableCell[][] {
  * section per vendor response — a vendor's copy holds only its own response.
  * Built with pdfmake (no browser needed).
  */
+/** vendorCopy: the buyer's copy for the one vendor left in the RFQ (addressed to it, no vendor table). */
+export interface RfqPdfOptions { vendorCopy?: boolean }
+
 @Injectable()
 export class RfqPdfService {
-  async render(rfq: RfqResponseDto, organizationName: string | null): Promise<Buffer> {
-    const doc = printer.createPdfKitDocument(this.definition(rfq, organizationName));
+  async render(rfq: RfqResponseDto, organizationName: string | null, options: RfqPdfOptions = {}): Promise<Buffer> {
+    const doc = printer.createPdfKitDocument(this.definition(rfq, organizationName, options));
     return new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
       doc.on('data', (c: Buffer) => chunks.push(c));
@@ -226,16 +229,18 @@ export class RfqPdfService {
     });
   }
 
-  /** "RFQ-0001-Rev0.pdf" */
-  fileName(rfq: Pick<RfqResponseDto, 'rfqNumber' | 'revisionNo'>): string {
-    const safe = rfq.rfqNumber.replace(/[^A-Za-z0-9._-]+/g, '-');
-    return `RFQ-${safe}-Rev${rfq.revisionNo}.pdf`;
+  /** "RFQ-ONG0000001-Rev0.pdf", or with the vendor: "RFQ-ONG0000001-Rev0-Gulf-Steel.pdf" */
+  fileName(rfq: Pick<RfqResponseDto, 'rfqNumber' | 'revisionNo'>, vendorName?: string | null): string {
+    const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+    const vendor = vendorName ? `-${safe(vendorName).slice(0, 60)}` : '';
+    return `RFQ-${safe(rfq.rfqNumber)}-Rev${rfq.revisionNo}${vendor}.pdf`;
   }
 
-  definition(rfq: RfqResponseDto, organizationName: string | null): TDocumentDefinitions {
+  definition(rfq: RfqResponseDto, organizationName: string | null, options: RfqPdfOptions = {}): TDocumentDefinitions {
     const items = rfq.items.slice().sort((a, b) => a.lineNumber - b.lineNumber);
     const requirement = new Map(rfq.compliances.map((c) => [c.id, c]));
-    const vendorView = rfq.permissions?.viewer === 'VENDOR';
+    // A vendor's own copy, or the buyer's copy for one vendor: addressed to that vendor, no vendor table.
+    const vendorView = rfq.permissions?.viewer === 'VENDOR' || !!options.vendorCopy;
     let n = 0;
 
     const content: Content[] = [
@@ -431,6 +436,15 @@ export class RfqPdfService {
               { text: dash(c.description) },
               { text: num(c.amount), alignment: 'right' },
             ]), 'No other charges.'),
+          ...((r.optionalCharges ?? []).length ? [
+            grid([22, 150, '*', 110], ['#', 'Optional Charges', 'Charge Description', `Amount${currency}`],
+              (r.optionalCharges ?? []).map((c, i) => [
+                { text: String(i + 1), alignment: 'center' },
+                { text: c.title },
+                { text: dash(c.description) },
+                { text: num(c.amount), alignment: 'right' },
+              ]), 'No optional charges.'),
+          ] : []),
           {
             table: {
               widths: ['*', 130],
@@ -439,6 +453,10 @@ export class RfqPdfService {
                   { text: num(r.quotedTotal), bold: true, alignment: 'right' }],
                 [{ text: 'Bid lines total (USD)', alignment: 'right', color: COLOR.muted },
                   { text: num(r.quotedTotalUsd), alignment: 'right', color: COLOR.muted }],
+                ...(r.optionalChargesTotal != null ? [<TableCell[]>[
+                  { text: `Optional charges total${currency} — not included in the quotation total`, alignment: 'right', italics: true },
+                  { text: num(r.optionalChargesTotal), alignment: 'right', italics: true },
+                ]] : []),
               ],
             },
             layout: 'noBorders',
