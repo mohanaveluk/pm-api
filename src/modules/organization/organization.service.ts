@@ -10,6 +10,7 @@ import { Organization, SubscriptionStatus } from './entity/organization.entity';
 import { EmailVerificationToken } from './entity/email-verification-token.entity';
 import { User } from '../user/entity/user.entity';
 import { RoleEntity } from '../user/entity/roles.entity';
+import { RoleSeederService } from '../role/role-seeder.service';
 import { EmailService } from 'src/shared/email/email.service';
 import { CloudStorageService } from 'src/common/services/cloud-storage.service';
 import { OrganizationDocument } from './entity/organization-document.entity';
@@ -37,6 +38,7 @@ export class OrganizationService {
     private readonly userRepo: Repository<User>,
     @InjectRepository(RoleEntity)
     private readonly roleRepo: Repository<RoleEntity>,
+    private readonly roleSeeder: RoleSeederService,
     private readonly emailService: EmailService,
     @InjectRepository(OrganizationDocument)
     private readonly docRepo: Repository<OrganizationDocument>,
@@ -335,7 +337,9 @@ export class OrganizationService {
   }
 
   private async createOrgAdmin(org: Organization): Promise<void> {
-    const adminRole = await this.roleRepo.findOne({ where: { name: 'OrganizationAdmin' } });
+    // The organization's own roles (with its id and codes), then its OrganizationAdmin.
+    await this.roleSeeder.seedOrganization(org.id);
+    const adminRole = await this.roleRepo.findOne({ where: { name: 'OrganizationAdmin', organizationId: org.id, isDeleted: false } });
     if (!adminRole) return;
 
     const existing = await this.userRepo.findOne({ where: { email: org.email, organizationId: org.id } });
@@ -353,6 +357,7 @@ export class OrganizationService {
       organizationId: org.id,
       role: adminRole,
       role_guid: adminRole.guid,
+      is_internal: 1,
       is_email_verified: true,
       is_active: 1,
       created_at: new Date(),

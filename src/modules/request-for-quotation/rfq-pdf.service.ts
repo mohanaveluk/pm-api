@@ -75,6 +75,7 @@ const SECTION_LABELS: Record<RfqDocumentSection, string> = {
   [RfqDocumentSection.SCOPE_ASSOCIATED]: 'Scope — Associated Documents',
   [RfqDocumentSection.TECHNICAL_SPECIFICATION]: 'Technical Specifications',
   [RfqDocumentSection.DRAWING_DATASHEET]: 'Drawings & Datasheets',
+  [RfqDocumentSection.MATERIAL_LIST]: 'Material List',
   [RfqDocumentSection.VENDOR_QUALIFICATION]: 'Vendor Qualification',
   [RfqDocumentSection.ACKNOWLEDGEMENT]: 'Acknowledgement',
 };

@@ -3,6 +3,7 @@ import { Expose, Type } from 'class-transformer';
 import { IsBoolean, IsDate, IsEmail, IsNotEmpty, IsOptional, IsString, Matches, MinLength } from 'class-validator';
 import { PrimaryGeneratedColumn } from 'typeorm';
 import { Alias } from 'typeorm/query-builder/Alias';
+import { PASSWORD_PATTERN, PASSWORD_RULE_TEXT } from 'src/common/security/password-policy';
 
 export class RegisterDto {
 
@@ -47,6 +48,7 @@ export class RegisterDto {
   @MinLength(10, {
     message: 'Password must be at least 10 characters long'
   })
+  @Matches(PASSWORD_PATTERN, { message: `The password must have ${PASSWORD_RULE_TEXT}` })
   password: string;
 
   @ApiProperty({

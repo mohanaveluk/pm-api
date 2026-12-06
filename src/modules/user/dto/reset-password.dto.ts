@@ -1,21 +1,26 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, MinLength } from 'class-validator';
+import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 
+/** Set a new password with the single-use link from a reset / set-password email. */
 export class ResetPasswordDto {
-  @ApiProperty({
-    example: 'abc123def456',
-    description: 'Password reset token',
-  })
+  @ApiProperty({ description: 'The token from the emailed link' })
+  @IsString()
   @IsNotEmpty()
+  @MaxLength(200)
   token: string;
 
   @ApiProperty({
-    example: 'NewPassword123!',
-    description: 'New password (minimum 10 characters)',
+    example: 'N3w#Password!',
+    description: 'At least 10 characters with an upper-case letter, a lower-case letter, a digit and a symbol (checked by the service)',
   })
+  @IsString()
   @IsNotEmpty()
-  @MinLength(10, {
-    message: 'Password must be at least 10 characters long'
-  })
+  @MaxLength(128)
   password: string;
+
+  @ApiProperty({ example: 'N3w#Password!' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(128)
+  confirmPassword: string;
 }

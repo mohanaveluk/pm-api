@@ -313,6 +313,13 @@ export class MaterialRequisitionService {
     return this.workflow.userOptions(organizationId);
   }
 
+  /** The project a requisition belongs to (404 when it does not exist in the organization). */
+  async projectIdOf(organizationId: string, id: string): Promise<string> {
+    const mr = await this.mrRepo.findOne({ select: { id: true, projectId: true }, where: { id, organizationId, isDeleted: false } });
+    if (!mr) throw new NotFoundException('Material requisition not found');
+    return mr.projectId;
+  }
+
   async findOne(
     organizationId: string,
     id: string,

@@ -79,6 +79,15 @@ export class AllExceptionsFilter implements ExceptionFilter {
           ? message?.message[0]
           : message?.message)
         : message || 'Something went wrong',
+      // A machine-readable reason the web app can act on (e.g. PROJECT_CONTEXT_INVALID
+      // sends the user back to project selection). Only set deliberately by the API.
+      ...(typeof message === 'object' && message !== null && typeof (message as any).errorCode === 'string'
+        ? { errorCode: (message as any).errorCode }
+        : {}),
+      // RECORD_IN_OTHER_PROJECT: the project the record belongs to (one the user may work in), so the app can offer to switch.
+      ...(typeof message === 'object' && message !== null && (message as any).errorCode === 'RECORD_IN_OTHER_PROJECT'
+        ? { project: { id: (message as any).projectId, name: (message as any).projectName, code: (message as any).projectCode } }
+        : {}),
       timestamp: new Date().toISOString(),
       path: request.url,
     });

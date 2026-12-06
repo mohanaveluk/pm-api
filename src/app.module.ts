@@ -23,6 +23,12 @@ import { OrganizationSubscriptionModule } from './modules/organization-subscript
 import { PaymentModule } from './modules/payment/payment.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { DepartmentModule } from './modules/department/department.module';
+import { RoleModule } from './modules/role/role.module';
+import { BidOpeningAuthorizersModule } from './modules/bid-opening-authorizers/bid-opening-authorizers.module';
+import { RfqAccessAuditModule } from './modules/rfq-access-audit/rfq-access-audit.module';
+import { ProjectContextModule } from './modules/project-context/project-context.module';
+import { AuthorizedUserSecurityModule } from './modules/authorized-user-security/authorized-user-security.module';
+import { UserPreferencesModule } from './modules/user-preferences/user-preferences.module';
 import { DisciplineModule } from './modules/discipline/discipline.module';
 import { DepartmentDisciplineModule } from './modules/department-discipline/department-discipline.module';
 import { UserProjectMappingModule } from './modules/user-project-mapping/user-project-mapping.module';
@@ -77,6 +83,12 @@ import { User } from './modules/user/entity/user.entity';
     PaymentModule,
     DashboardModule,
     DepartmentModule,
+    RoleModule,
+    BidOpeningAuthorizersModule,
+    RfqAccessAuditModule,
+    ProjectContextModule,
+    AuthorizedUserSecurityModule,
+    UserPreferencesModule,
     DisciplineModule,
     DepartmentDisciplineModule,
     UserProjectMappingModule,

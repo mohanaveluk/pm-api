@@ -12,6 +12,8 @@ import { RolesGuard } from 'src/common/guards/roles.guard';
 import { Roles } from 'src/common/decorators/roles.decorator';
 import { InternalOnly } from 'src/common/decorators/internal-only.decorator';
 import { ResponseDto } from 'src/common/dto/response.dto';
+import { ActiveProject, ProjectScoped } from '../project-context/project-context.guard';
+import { ActiveProjectContext, ProjectContextService } from '../project-context/project-context.service';
 import { MaterialRequisitionService } from './material-requisition.service';
 import { CreateMaterialRequisitionDto } from './dto/create-material-requisition.dto';
 import { UpdateMaterialRequisitionDto } from './dto/update-material-requisition.dto';
@@ -62,6 +64,9 @@ const bomFileBody = {
 
 @ApiTags('Material Requisitions')
 @ApiBearerAuth('JWT-auth')
+// Every route works in the user's active project (X-Project-Id, validated on each call).
+// Above UseGuards on purpose: class decorators apply bottom-up, so this runs after JwtAuthGuard / RolesGuard.
+@ProjectScoped()
 @UseGuards(JwtAuthGuard, RolesGuard)
 // Company users only — reviewers and approvers are internal; vendors never reach requisitions.
 @InternalOnly()
@@ -70,7 +75,14 @@ export class MaterialRequisitionController {
   constructor(
     private readonly service: MaterialRequisitionService,
     private readonly workflow: MaterialRequisitionWorkflowService,
+    private readonly projectContext: ProjectContextService,
   ) {}
+
+  /** The requisition must belong to the active project (RECORD_IN_OTHER_PROJECT / 404 otherwise). */
+  private async inProject(req: any, project: ActiveProjectContext | undefined, id: string): Promise<void> {
+    const projectId = await this.service.projectIdOf(req.user.organizationId, id);
+    await this.projectContext.assertRecordInProject(req.user, project, projectId, 'material requisition');
+  }
 
   // ── POST /material-requisitions ────────────────────────────────────
   @Post()
@@ -92,7 +104,9 @@ export class MaterialRequisitionController {
   async create(
     @Body() dto: CreateMaterialRequisitionDto,
     @Request() req: any,
+    @ActiveProject() project?: ActiveProjectContext,
   ): Promise<ResponseDto<MaterialRequisitionResponseDto>> {
+    dto.projectId = this.projectContext.scopedProjectId(dto.projectId, project);
     const mr = await this.service.create(req.user.organizationId, dto, actorOf(req));
     return ResponseDto.created(
       mr,
@@ -108,7 +122,9 @@ export class MaterialRequisitionController {
   async findAll(
     @Query() query: MaterialRequisitionQueryDto,
     @Request() req: any,
+    @ActiveProject() project?: ActiveProjectContext,
   ): Promise<ResponseDto<MaterialRequisitionListResponseDto>> {
+    if (project) query.projectId = project.projectId;
     return ResponseDto.success(await this.service.findAll(req.user.organizationId, query));
   }
 
@@ -124,7 +140,9 @@ export class MaterialRequisitionController {
   async myReviews(
     @Query() query: AssignedRequisitionQueryDto,
     @Request() req: any,
+    @ActiveProject() project?: ActiveProjectContext,
   ): Promise<ResponseDto<MaterialRequisitionListResponseDto>> {
+    if (project) query.projectId = project.projectId;
     return ResponseDto.success(await this.service.findAssigned(
       req.user.organizationId, actorOf(req), RequisitionParticipantRole.REVIEWER, query,
     ));
@@ -140,7 +158,9 @@ export class MaterialRequisitionController {
   async myApprovals(
     @Query() query: AssignedRequisitionQueryDto,
     @Request() req: any,
+    @ActiveProject() project?: ActiveProjectContext,
   ): Promise<ResponseDto<MaterialRequisitionListResponseDto>> {
+    if (project) query.projectId = project.projectId;
     return ResponseDto.success(await this.service.findAssigned(
       req.user.organizationId, actorOf(req), RequisitionParticipantRole.APPROVER, query,
     ));
@@ -261,8 +281,10 @@ export class MaterialRequisitionController {
   @ApiResponse({ status: 404, description: 'Requisition not found' })
   async findOne(
     @Param('id', ParseUUIDPipe) id: string,
+    @ActiveProject() project: ActiveProjectContext | undefined,
     @Request() req: any,
   ): Promise<ResponseDto<MaterialRequisitionResponseDto>> {
+    await this.inProject(req, project, id);
     return ResponseDto.success(await this.service.findOne(req.user.organizationId, id, actorOf(req)));
   }
 
@@ -284,9 +306,12 @@ export class MaterialRequisitionController {
   @ApiResponse({ status: 409, description: 'The requisition has already been submitted' })
   async update(
     @Param('id', ParseUUIDPipe) id: string,
+    @ActiveProject() project: ActiveProjectContext | undefined,
     @Body() dto: UpdateMaterialRequisitionDto,
     @Request() req: any,
   ): Promise<ResponseDto<MaterialRequisitionResponseDto>> {
+    await this.inProject(req, project, id);
+    if (dto.projectId !== undefined) dto.projectId = this.projectContext.scopedProjectId(dto.projectId, project);
     const mr = await this.service.update(req.user.organizationId, id, dto, actorOf(req));
     return ResponseDto.updated(
       mr,
@@ -308,8 +333,10 @@ export class MaterialRequisitionController {
   @ApiResponse({ status: 400, description: 'Missing WBS, required-on-site date or materials' })
   async submit(
     @Param('id', ParseUUIDPipe) id: string,
+    @ActiveProject() project: ActiveProjectContext | undefined,
     @Request() req: any,
   ): Promise<ResponseDto<MaterialRequisitionResponseDto>> {
+    await this.inProject(req, project, id);
     const mr = await this.service.submit(req.user.organizationId, id, actorOf(req));
     return ResponseDto.updated(mr, 'Material requisition submitted for review');
   }
@@ -333,9 +360,11 @@ export class MaterialRequisitionController {
   @ApiResponse({ status: 409, description: 'Reviewers locked (reviewed) or approvers locked (approved)' })
   async updateParticipants(
     @Param('id', ParseUUIDPipe) id: string,
+    @ActiveProject() project: ActiveProjectContext | undefined,
     @Body() dto: UpdateRequisitionParticipantsDto,
     @Request() req: any,
   ): Promise<ResponseDto<MaterialRequisitionResponseDto>> {
+    await this.inProject(req, project, id);
     const actor = actorOf(req);
     await this.workflow.updateParticipants(req.user.organizationId, id, actor, dto);
     return ResponseDto.updated(
@@ -363,9 +392,11 @@ export class MaterialRequisitionController {
   @ApiResponse({ status: 409, description: 'Not under review, or already decided this round' })
   async review(
     @Param('id', ParseUUIDPipe) id: string,
+    @ActiveProject() project: ActiveProjectContext | undefined,
     @Body() dto: ReviewRequisitionDto,
     @Request() req: any,
   ): Promise<ResponseDto<MaterialRequisitionResponseDto>> {
+    await this.inProject(req, project, id);
     const actor = actorOf(req);
     await this.workflow.review(req.user.organizationId, id, actor, dto);
     return ResponseDto.updated(await this.service.findOne(req.user.organizationId, id, actor), 'Review recorded');
@@ -390,9 +421,11 @@ export class MaterialRequisitionController {
   @ApiResponse({ status: 409, description: 'Not reviewed yet, or already decided this round' })
   async approve(
     @Param('id', ParseUUIDPipe) id: string,
+    @ActiveProject() project: ActiveProjectContext | undefined,
     @Body() dto: ApproveRequisitionDto,
     @Request() req: any,
   ): Promise<ResponseDto<MaterialRequisitionResponseDto>> {
+    await this.inProject(req, project, id);
     const actor = actorOf(req);
     await this.workflow.approve(req.user.organizationId, id, actor, dto);
     return ResponseDto.updated(await this.service.findOne(req.user.organizationId, id, actor), 'Decision recorded');
@@ -410,9 +443,11 @@ export class MaterialRequisitionController {
   @ApiResponse({ status: 409, description: 'The move is not allowed from the current status' })
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
+    @ActiveProject() project: ActiveProjectContext | undefined,
     @Body() dto: UpdateMaterialRequisitionStatusDto,
     @Request() req: any,
   ): Promise<ResponseDto<MaterialRequisitionResponseDto>> {
+    await this.inProject(req, project, id);
     const mr = await this.service.changeStatus(req.user.organizationId, id, dto.status, actorOf(req));
     return ResponseDto.updated(mr, 'Requisition status updated');
   }
@@ -427,8 +462,10 @@ export class MaterialRequisitionController {
   @ApiResponse({ status: 409, description: 'Only a draft can be deleted' })
   async remove(
     @Param('id', ParseUUIDPipe) id: string,
+    @ActiveProject() project: ActiveProjectContext | undefined,
     @Request() req: any,
   ): Promise<ResponseDto<null>> {
+    await this.inProject(req, project, id);
     await this.service.remove(req.user.organizationId, id, req.user.email);
     return ResponseDto.deleted('Draft deleted successfully');
   }

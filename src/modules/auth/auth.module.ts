@@ -25,12 +25,14 @@ import { LogModule } from '../logger/log.module';
 import { CustomLoggerService } from '../logger/custom-logger.service';
 import { CloudStorageService } from 'src/common/services/cloud-storage.service';
 import { PasswordResetToken } from './entity/password-reset-token.entity';
+import { PasswordResetLink } from './entity/password-reset-link.entity';
+import { StaffPasswordService } from './staff-password.service';
 
 dotenv.config();
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, RefreshToken, PasswordArchive, RoleEntity, OTC, PasswordResetToken, UserLoginHistory]),
+    TypeOrmModule.forFeature([User, RefreshToken, PasswordArchive, RoleEntity, OTC, PasswordResetToken, PasswordResetLink, UserLoginHistory]),
     // EmailService (with its email_history repository) comes from EmailModule.
     EmailModule,
     PassportModule.register({ defaultStrategy: 'jwt' ,
@@ -72,7 +74,7 @@ dotenv.config();
     CommonService,
     //UsersService,
     UserLoginHistoryService,
-    
+    StaffPasswordService,
   
     // {
     //   provide: APP_GUARD,

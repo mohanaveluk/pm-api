@@ -1064,3 +1064,30 @@ export const rfqResponseSharedTemplate = (d: RfqResponseSharedData): string => {
     supportEmail: d.supportEmail,
   });
 };
+
+/* ───────────────────────── 8. Shared building blocks ───────────────────────── */
+
+/**
+ * The same palette, shell (hero, card, footer), buttons, detail cards and
+ * callouts as the RFQ emails — for other emails that must look identical
+ * (bid-opening authorizer emails). Values passed as HTML must be escaped
+ * with `escapeHtml` first.
+ */
+export const EMAIL_KIT = {
+  renderShell,
+  detailsCard,
+  button,
+  callout,
+  infoPills,
+  escapeHtml,
+  formatDate,
+  formatDay,
+  paragraph: (margin = '12px 0 0'): string => css(STYLES.paragraph, { margin }),
+  strong: (): string => st('strong'),
+  icons: {
+    lock: 'https://img.icons8.com/ios-filled/50/ffffff/lock.png',
+    key: 'https://img.icons8.com/ios-filled/50/ffffff/key.png',
+    approval: THEME.heroIcon,
+    ok: THEME.heroIconApproved,
+  },
+};

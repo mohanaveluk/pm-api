@@ -70,6 +70,14 @@ export class User {
   @Column({ default: 1 })
   is_internal: number
 
+  // Sign-in lockout (staff and external users; authorized bid openers use
+  // authorized_user_accounts). Reset on a successful sign-in or password reset.
+  @Column({ type: 'int', default: 0 })
+  failed_login_attempts: number;
+
+  @Column({ type: 'datetime', nullable: true })
+  locked_until: Date | null;
+
   @Index({ unique: true })
   @Column({nullable: false})
   uguid: string

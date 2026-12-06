@@ -1,7 +1,7 @@
-import { Injectable, UnauthorizedException, BadRequestException, NotFoundException, InternalServerErrorException, HttpException, GoneException, ForbiddenException, ConflictException } from '@nestjs/common';
+import { Injectable, UnauthorizedException, BadRequestException, NotFoundException, InternalServerErrorException, HttpException, ForbiddenException, ConflictException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Not } from 'typeorm';
+import { IsNull, Repository, Not } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { v4 as uuidv4 } from 'uuid';
 import { TokenService } from './token.service';
@@ -10,6 +10,7 @@ import { Request } from 'express';
 import { User } from '../user/entity/user.entity';
 import { PasswordArchive } from '../user/entity/password-archive.entity';
 import { RoleEntity } from '../user/entity/roles.entity';
+import { RoleType } from '../role/enums/role-type.enum';
 import { OTC } from '../user/entity/otc.entity';
 import { DateService } from 'src/shared/services/date.service';
 import { StorageService } from 'src/shared/services/storage.service';
@@ -25,22 +26,17 @@ import { LoginDto } from './dto/login.dto';
 import { UpdatePasswordOldDto } from '../user/dto/update-password.dto';
 import { ValidateOTCDto } from '../user/dto/validate-otc.dto';
 import { MobileLoginDto } from './dto/mobile-login.dto';
-import { passwordResetTemplate } from 'src/shared/email/templates/password-reset.template';
-import { ResetPasswordDto } from '../user/dto/reset-password.dto';
 import { ResendEmailDto, ResendOTCDto } from '../user/dto/resend-otc.dto';
 import { UpdateUserDto } from '../user/dto/update-user.dto';
 import { CustomLoggerService } from '../logger/custom-logger.service';
 import { CloudStorageService } from 'src/common/services/cloud-storage.service';
 import { PasswordResetToken } from './entity/password-reset-token.entity';
-import { buildOtpEmailHtml } from 'src/shared/email/templates/otc-email-templates';
-import { adminPasswordResetSubject, adminPasswordResetTemplate } from 'src/shared/email/templates/admin-password-reset-template';
+import { AuthorizedUserAccount } from '../bid-opening-authorizers/entities/authorized-user-account.entity';
+import { LOCKOUT_MINUTES, MAX_FAILED_ATTEMPTS } from 'src/common/security/password-policy';
 import { EmailType } from 'src/shared/email/enums/email.enums';
 
-// The password every admin-initiated reset sets. It is deliberately a single,
-// known value: the user is told to change it on first sign-in.
-export const ADMIN_RESET_DEFAULT_PASSWORD = 'Welcome@123';
-
-
+const INVALID_CREDENTIALS = 'Email or password is incorrect.';
+const LOCKED_MESSAGE = `This account is locked after repeated failed sign-ins — try again after ${LOCKOUT_MINUTES} minutes, or reset your password.`;
 
 @Injectable()
 export class AuthService {
@@ -82,13 +78,15 @@ export class AuthService {
         where: { email: registerDto.email, is_email_verified: false },
       });
 
-      let role = await this.rolesRepository.findOne({ where: { guid: registerDto.role_guid } });
+      let role = await this.rolesRepository.findOne({ where: { guid: registerDto.role_guid, isDeleted: false } });
       if (!role) {
-        role = await this.rolesRepository.findOne({ where: { name: 'user' } });
+        role = await this.rolesRepository.findOne({ where: { name: 'User', organizationId: registerDto.OrganizationId, isDeleted: false } })
+          ?? await this.rolesRepository.findOne({ where: { name: 'user' } });
         if (!role) {
           throw new Error('Default role not found');
         }
       }
+      this.assertRoleFits(role, registerDto.is_internal !== false, registerDto.OrganizationId ?? null);
 
       const hashedPassword = await bcrypt.hash(registerDto.password, 10);
       const verificationCode = this.generateOTC();
@@ -252,12 +250,9 @@ export class AuthService {
       relations: ['role', 'organization', 'projects']
     });
 
-    if (!user) {
-      throw new NotFoundException('Oops, Invalid User Id.');
-    }
-
-    if (user.is_active == 0 || !user.is_email_verified) {
-      throw new UnauthorizedException('Oops, User is disabled or email is not verified.');
+    // Same answer for an unknown email and a wrong password (no account enumeration).
+    if (!user || user.is_deleted) {
+      throw new UnauthorizedException(INVALID_CREDENTIALS);
     }
 
     if (!user.is_email_verified) {
@@ -287,9 +282,31 @@ export class AuthService {
       throw new UnauthorizedException('Please verify your email address. A verification code has been sent to your email.');
     }
 
-    const isPasswordValid = await bcrypt.compare(loginDto.password, user.password);
+    // Sign-in lockout: authorized bid openers keep theirs on authorized_user_accounts, everyone else on the user row.
+    const authorizedAccount = await this.authorizedAccountOf(user.id);
+    const lockedUntil = authorizedAccount ? authorizedAccount.lockedUntil : user.locked_until;
+    if (lockedUntil && new Date(lockedUntil) > new Date()) {
+      throw new UnauthorizedException(LOCKED_MESSAGE);
+    }
+
+    const isPasswordValid = await bcrypt.compare(loginDto.password ?? '', user.password);
     if (!isPasswordValid) {
-      throw new UnauthorizedException('Oops, Password is incorrect.');
+      const locked = authorizedAccount
+        ? await this.registerAuthorizedFailure(authorizedAccount)
+        : await this.registerFailedSignIn(user);
+      throw new UnauthorizedException(locked ? LOCKED_MESSAGE : INVALID_CREDENTIALS);
+    }
+    if (authorizedAccount) {
+      await this.userRepository.manager.update(AuthorizedUserAccount, { id: authorizedAccount.id }, {
+        failedAttempts: 0, lockedUntil: null, lastLoginAt: new Date(),
+      });
+    } else if (user.failed_login_attempts || user.locked_until) {
+      await this.userRepository.update({ id: user.id }, { failed_login_attempts: 0, locked_until: null });
+    }
+
+    // Account state is only revealed to someone who knows the password.
+    if (user.is_active == 0 || !user.is_email_verified) {
+      throw new UnauthorizedException('Oops, User is disabled or email is not verified.');
     }
 
     // Record login
@@ -503,84 +520,6 @@ export class AuthService {
     }
   }
 
-  private async generateResetToken(userId: string): Promise<string> {
-    const payload = { sub: userId, type: 'password_reset' };
-    return this.jwtService.sign(payload, { expiresIn: '1h' });
-  }
-  
-  async requestPasswordReset(email: string): Promise<{ message: string }> {
-    try {
-      const user = await this.userRepository.findOne({
-        where: { email },
-      });
-  
-      if (!user) {
-        // Return success even if user doesn't exist (security best practice)
-        return { message: 'If your email is registered, you will receive password reset instructions' };
-      }
-  
-      const token = await this.generateResetToken(user.uguid);
-      const resetLink = `${process.env.FRONTEND_URL}/auth/reset?token=${token}`;
-        // Send password reset email
-      this.logger.debug(`Sending email with reset link for user: '${user.email}'`);
-      await this.emailService.sendEmail({
-        emailType: EmailType.PASSWORD_RESET,
-        reference: { type: 'USER', id: user.id },
-        organizationId: user.organizationId ?? null,
-        redact: [resetLink, token],
-        to: user.email,
-        subject: 'Password Reset Request',
-        html: passwordResetTemplate(resetLink),
-      });
-  
-      return { message: 'If your email is registered, you will receive password reset instructions' };
-    } catch (error) {
-      throw error;
-    }
-  }
-  
-  async resetPassword(resetPasswordDto: ResetPasswordDto): Promise<{ message: string }> {
-    try {
-      const payload = this.jwtService.verify(resetPasswordDto.token);
-      
-      if (payload.type !== 'password_reset') {
-        throw new BadRequestException('Invalid reset token');
-      }
-  
-      const user = await this.userRepository.findOne({
-        where: { uguid: payload.sub },
-      });
-  
-      if (!user) {
-        throw new BadRequestException('Invalid reset token');
-      }
-  
-      // Archive current password
-      const passwordArchive = this.passwordArchiveRepository.create({
-        password: user.password,
-        userId: user.id,
-        user: user
-      });
-      await this.passwordArchiveRepository.save(passwordArchive);
-  
-      // Update password
-      const hashedPassword = await bcrypt.hash(resetPasswordDto.password, 10);
-      user.password = hashedPassword;
-      user.updated_at = new Date();
-      await this.userRepository.save(user);
-      this.logger.debug(`Password reset successfully for user: '${user.email}'`);
-      return { message: 'Password reset successfully' };
-    } catch (error: unknown) {
-      if (typeof error === 'object' && error !== null && 'name' in error && (error as { name: string }).name === 'JsonWebTokenError') {
-        throw new BadRequestException('Invalid or expired reset token');
-      }
-      if (typeof error === 'object' && error !== null && 'name' in error && (error as { name: string }).name === 'TokenExpiredError') {
-        throw new BadRequestException('Invalid or expired reset token');
-      }
-      throw error;
-    }
-  }
-
   async resendVerificationCode(resendOTCDto: ResendOTCDto): Promise<{ message: string }>{
     try {
       const user = await this.userRepository.findOne({
@@ -653,117 +592,6 @@ export class AuthService {
     }
   }
 
-  // ── STEP 1: Forgot password — generate and email OTP ─────────────────────
-  async forgotPassword(email: string): Promise<void> {
-    // Look up the user — but DON'T throw if not found (prevents enumeration)
-    const user = await this.userRepository.findOne({ where: { email } });
-    if (!user) return; // silently return — frontend sees the same 200 either way
- 
-    // Invalidate any existing unused tokens for this email
-    await this.tokenRepo.delete({ email, used: false });
- 
-    // Generate a cryptographically-safe 6-digit OTP
-    const otp = this.generateOTC();
- 
-    // Hash the OTP before storing (treat like a password)
-    const otpHash = await bcrypt.hash(otp, 10);
- 
-    // Save the token record with a 5-minute expiry
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
-    await this.tokenRepo.save(
-      this.tokenRepo.create({
-        email,
-        otpHash,
-        resetToken: null,   // populated in step 2 after OTP verified
-        expiresAt,
-        used: false,
-      }),
-    );
- 
-    // Send OTP email
-    await this.emailService.sendEmail({
-      emailType: EmailType.PASSWORD_RESET_OTC,
-      reference: { type: 'USER', id: user.id },
-      organizationId: user.organizationId ?? null,
-      redact: [otp],
-      to:      email,
-      subject: 'Your password reset code',
-      html:    buildOtpEmailHtml(otp, user.first_name ?? 'there'),
-    });
-  }
-
-
-// ── STEP 2: Verify OTP — return a short-lived reset token ────────────────
- 
-  async verifyResetCode(email: string, code: string): Promise<string> {
-    const record = await this.tokenRepo.findOne({
-      where: { email, used: false },
-      order: { createdAt: 'DESC' }, // use the most recent one
-    });
- 
-    // No record found
-    if (!record) {
-      throw new BadRequestException('Invalid or expired verification code.');
-    }
- 
-    // Check expiry
-    if (record.expiresAt < new Date()) {
-      throw new GoneException('Verification code has expired. Please request a new one.');
-    }
- 
-    // Verify OTP against stored hash
-    const isMatch = await bcrypt.compare(code, record.otpHash);
-    if (!isMatch) {
-      throw new BadRequestException('Incorrect verification code. Please try again.');
-    }
- 
-    // OTP is valid — generate a reset token (UUID) valid for 10 minutes
-    const resetToken  = uuidv4();
-    const resetExpiry = new Date(Date.now() + 10 * 60 * 1000);
- 
-    // Persist the reset token on the same record
-    record.resetToken = resetToken;
-    record.expiresAt  = resetExpiry;
-    await this.tokenRepo.save(record);
- 
-    return resetToken;
-  }
- 
-  // ── STEP 3: Update password ───────────────────────────────────────────────
- 
-  async updatePassword(
-    email:       string,
-    resetToken:  string,
-    newPassword: string,
-  ): Promise<void> {
-    const record = await this.tokenRepo.findOne({
-      where: { email, resetToken, used: false },
-    });
- 
-    if (!record) {
-      throw new BadRequestException('Invalid or expired reset token.');
-    }
- 
-    if (record.expiresAt < new Date()) {
-      throw new GoneException('Reset token has expired. Please restart the reset process.');
-    }
- 
-    const user = await this.userRepository.findOne({ where: { email } });
-    if (!user) {
-      throw new NotFoundException('User not found.');
-    }
- 
-    // Hash the new password
-    const passwordHash = await bcrypt.hash(newPassword, 12);
- 
-    // Update the user record
-    await this.userRepository.update(user.id, { password: passwordHash });
- 
-    // Mark the token as used so it cannot be replayed
-    record.used = true;
-    await this.tokenRepo.save(record);
-  }  
-
   /*async getUserPermissions(userId: string): Promise<Permission[]> {
     try {
 
@@ -795,10 +623,61 @@ export class AuthService {
     }
   }*/
   
+  /**
+   * A user gets a role of their own kind (internal staff ↔ INTERNAL role,
+   * external user ↔ EXTERNAL role) that is a system role or one of their
+   * organization's roles.
+   */
+  private assertRoleFits(role: RoleEntity, internal: boolean, organizationId: string | null): void {
+    if (role.organizationId && organizationId && role.organizationId !== organizationId) {
+      throw new BadRequestException(`Role ${role.name} not found`);
+    }
+    const external = role.roleType === RoleType.EXTERNAL;
+    if (internal && external) throw new BadRequestException(`${role.name} is a role for external users — choose an internal role`);
+    if (!internal && !external) throw new BadRequestException(`${role.name} is a role for internal users — choose an external role`);
+  }
+
+  /** The external authorized (bid opener) account of a user, if it is one. */
+  private async authorizedAccountOf(userId: string): Promise<AuthorizedUserAccount | null> {
+    try {
+      return (await this.userRepository.manager?.findOne(AuthorizedUserAccount, { where: { userId } })) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Counts a wrong password; returns true when this one locked the account. */
+  private async registerAuthorizedFailure(account: AuthorizedUserAccount): Promise<boolean> {
+    const failed = (account.failedAttempts ?? 0) + 1;
+    const lock = failed >= MAX_FAILED_ATTEMPTS;
+    await this.userRepository.manager.update(AuthorizedUserAccount, { id: account.id }, {
+      failedAttempts: lock ? 0 : failed,
+      lockedUntil: lock ? new Date(Date.now() + LOCKOUT_MINUTES * 60_000) : null,
+    });
+    return lock;
+  }
+
+  /** Same rule for staff and external user accounts (columns on the user row). */
+  private async registerFailedSignIn(user: User): Promise<boolean> {
+    const failed = (user.failed_login_attempts ?? 0) + 1;
+    const lock = failed >= MAX_FAILED_ATTEMPTS;
+    await this.userRepository.update({ id: user.id }, {
+      failed_login_attempts: lock ? 0 : failed,
+      locked_until: lock ? new Date(Date.now() + LOCKOUT_MINUTES * 60_000) : null,
+    });
+    if (lock) this.logger.warn(`Sign-in locked for '${user.email}' for ${LOCKOUT_MINUTES} minutes after ${MAX_FAILED_ATTEMPTS} wrong passwords`);
+    return lock;
+  }
+
   //  user related apis
+  /**
+   * Platform roles only (public endpoint: an organization's roles come from the
+   * authenticated GET /roles/options, so they never leak to other organizations).
+   */
   async findAllRoles(): Promise<RoleEntity[]> {
     try {
       const roles = await this.rolesRepository.find({
+        where: { organizationId: IsNull(), isDeleted: false },
         order: { name: 'ASC' }
       });
       return roles;
@@ -862,10 +741,11 @@ export class AuthService {
       Object.assign(user, scalarUpdates);
 
       if (role_guid !== undefined) {
-        const role = await this.rolesRepository.findOne({ where: { guid: role_guid } });
+        const role = await this.rolesRepository.findOne({ where: { guid: role_guid, isDeleted: false } });
         if (!role) {
           throw new BadRequestException(`Role ${role_guid} not found`);
         }
+        this.assertRoleFits(role, is_internal !== undefined ? !!is_internal : user.is_internal !== 0, user.organizationId ?? null);
         user.role = role;
         user.role_id = role.guid;
         user.role_guid = role.guid;
@@ -882,91 +762,6 @@ export class AuthService {
         throw error;
       }
       throw new InternalServerErrorException('Failed to update user');
-    }
-  }
-
-  // Admin-initiated reset for a user who has forgotten their password. The
-  // password is set to ADMIN_RESET_DEFAULT_PASSWORD, the old hash is archived,
-  // every refresh token is revoked so any existing session ends, and the user
-  // is emailed. A mail failure does not undo the reset (the admin can re-send
-  // by resetting again), so it is reported via `emailSent` instead of thrown.
-  async adminResetPassword(
-    uguid: string,
-    requestingUser: { organizationId: string | null; role: string; userId: string; name: string },
-    domain: string,
-  ): Promise<{ message: string; emailSent: boolean }> {
-    try {
-      const user = await this.userRepository.findOne({ where: { uguid, is_deleted: false } });
-      if (!user) {
-        throw new NotFoundException(`User with ID ${uguid} not found`);
-      }
-
-      if (requestingUser.role !== 'SuperAdmin' && requestingUser.organizationId !== user.organizationId) {
-        throw new ForbiddenException('Access denied to this organization');
-      }
-      if (user.id === requestingUser.userId) {
-        throw new BadRequestException('Use Change Password to update your own password');
-      }
-      if (!user.is_active || !user.is_email_verified) {
-        throw new BadRequestException('Only active, verified users can have their password reset');
-      }
-
-      await this.passwordArchiveRepository.save(
-        this.passwordArchiveRepository.create({ password: user.password, userId: user.id, user }),
-      );
-
-      user.password = await bcrypt.hash(ADMIN_RESET_DEFAULT_PASSWORD, 10);
-      user.updated_at = new Date();
-      await this.userRepository.save(user);
-      await this.tokenService.revokeAllUserRefreshTokens(user.id);
-
-      this.logger.log(`Password for '${user.email}' reset by ${requestingUser.name} (${requestingUser.userId})`);
-
-      let emailSent = true;
-      try {
-        await this.emailService.sendEmail({
-          emailType: EmailType.ADMIN_PASSWORD_RESET,
-          reference: { type: 'USER', id: user.id },
-          organizationId: user.organizationId ?? null,
-          fromUserId: requestingUser.userId,
-          createdBy: requestingUser.name,
-          redact: [ADMIN_RESET_DEFAULT_PASSWORD],
-          to: user.email,
-          subject: adminPasswordResetSubject(),
-          html: adminPasswordResetTemplate({
-            firstName: user.first_name,
-            email: user.email,
-            temporaryPassword: ADMIN_RESET_DEFAULT_PASSWORD,
-            resetBy: requestingUser.name,
-            domain,
-          }),
-        });
-      } catch (err) {
-        emailSent = false;
-        this.logger.error(
-          `Password reset email for '${user.email}' could not be sent: ${err instanceof Error ? err.message : String(err)}`,
-          err instanceof Error ? err.stack : String(err),
-        );
-      }
-
-      return {
-        message: emailSent
-          ? `Password reset and emailed to ${user.email}`
-          : `Password reset, but the email to ${user.email} could not be sent`,
-        emailSent,
-      };
-    } catch (error) {
-      if (
-        error instanceof NotFoundException || error instanceof BadRequestException ||
-        error instanceof ForbiddenException
-      ) {
-        throw error;
-      }
-      this.logger.error(
-        `Admin password reset failed for ${uguid}: ${error instanceof Error ? error.message : String(error)}`,
-        error instanceof Error ? error.stack : String(error),
-      );
-      throw new InternalServerErrorException('Failed to reset password');
     }
   }
 

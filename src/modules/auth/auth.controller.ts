@@ -17,7 +17,8 @@ import {
   Delete,
   Param,
   Req,
-  HttpCode
+  HttpCode,
+  GoneException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiConsumes } from '@nestjs/swagger';
 import { Constants } from 'src/shared/constants/constants';
@@ -26,6 +27,8 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { maxFileSize } from 'src/shared/utils/file-validation.util';
 import { Request as ExpRequest } from 'express';
 import { AuthService } from './auth.service';
+import { STAFF_RESET_MESSAGE, StaffPasswordService } from './staff-password.service';
+import { PublicRateLimitGuard } from '../authorized-user-security/public-rate-limit.guard';
 import { Public } from 'src/common/decorators/public.decorator';
 import { JwtAuthGuard } from 'src/common/guards/jwt-auth.guard';
 import { UpdateProfileDto } from '../user/dto/update-profile.dto';
@@ -50,7 +53,10 @@ import { Roles } from 'src/common/decorators/roles.decorator';
 @ApiTags('Authentication')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly staffPasswords: StaffPasswordService,
+  ) {}
 
   @Post('register')
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -280,20 +286,34 @@ export class AuthController {
 
   @Post('password-reset/request')
   @Public()
-  @ApiOperation({ summary: 'Request password reset' })
-  @ApiResponse({ status: 200, description: 'Password reset email sent successfully' })
-  @ApiResponse({ status: 400, description: 'Bad request - invalid email' })
-  async requestPasswordReset(@Body() requestPasswordResetDto: RequestPasswordResetDto) {
-    return this.authService.requestPasswordReset(requestPasswordResetDto.email);
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PublicRateLimitGuard)
+  @ApiOperation({
+    summary: 'Forgot password — email a single-use reset link',
+    description: 'Always answers the same way, whether or not the account exists. At most 3 links per account per hour; '
+      + 'a new link cancels the previous one. Authorized bid openers use /authorized-user-security/forgot-password.',
+  })
+  @ApiResponse({ status: 200, description: STAFF_RESET_MESSAGE })
+  @ApiResponse({ status: 429, description: 'Too many requests from this address' })
+  async requestPasswordReset(@Body() requestPasswordResetDto: RequestPasswordResetDto, @Req() req: ExpRequest) {
+    const r = await this.staffPasswords.requestReset(requestPasswordResetDto.email, req.ip ?? null);
+    return ResponseDto.success(r, r.message);
   }
 
   @Post('password-reset/reset')
   @Public()
-  @ApiOperation({ summary: 'Reset password using token' })
-  @ApiResponse({ status: 200, description: 'Password reset successfully' })
-  @ApiResponse({ status: 400, description: 'Bad request - invalid or expired token' })
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PublicRateLimitGuard)
+  @ApiOperation({
+    summary: 'Set a new password with a reset / set-password link',
+    description: 'The link works once and expires (30 minutes; 24 hours when an administrator sent it). The password must meet the '
+      + 'complexity rule and differ from the last 5; every session is signed out and the user gets a confirmation email.',
+  })
+  @ApiResponse({ status: 200, description: 'Password reset' })
+  @ApiResponse({ status: 400, description: 'Invalid / expired / used link, weak or reused password, or the confirmation does not match' })
   async resetPassword(@Body() resetPasswordDto: ResetPasswordDto) {
-    return this.authService.resetPassword(resetPasswordDto);
+    const r = await this.staffPasswords.resetPassword(resetPasswordDto.token, resetPasswordDto.password, resetPasswordDto.confirmPassword);
+    return ResponseDto.success(r, r.message);
   }
 
   // @Get('permissions')
@@ -306,51 +326,35 @@ export class AuthController {
   //   return this.authService.getUserPermissions(req.user.uguid);
   // }
 
-  // ── POST /auth/forgot-password ──────────────────────────────────────────
-  // Step 1: User submits their email.
-  // Backend generates a 6-digit OTP, stores it with a 5-minute TTL,
-  // and sends it to the user's inbox.
-  // Always returns 200 regardless of whether the email exists
-  // (prevents user enumeration attacks).
+  // ── Retired: the emailed 6-digit code flow ──────────────────────────────
+  // A 6-digit code could be guessed within its lifetime, and the token it
+  // returned was reusable. Forgot password now emails a single-use link
+  // (password-reset/request); these routes stay only so an old client gets a
+  // clear answer.
   @Post('forgot-password')
+  @Public()
   @HttpCode(HttpStatus.OK)
-  async forgotPassword(
-    @Body() dto: ForgotPasswordDto,
-  ): Promise<{ message: string }> {
-    await this.authService.forgotPassword(dto.email);
-    return { message: 'If this email is registered, a reset code has been sent.' };
-  }
- 
-  // ── POST /auth/verify-reset-code ────────────────────────────────────────
-  // Step 2: User submits the 6-digit OTP received by email.
-  // Returns a short-lived resetToken if the code is valid.
-  // The frontend stores this token and passes it in step 3.
-  @Post('verify-reset-code')
-  @HttpCode(HttpStatus.OK)
-  async verifyResetCode(
-    @Body() dto: VerifyResetCodeDto,
-  ): Promise<{ data: { resetToken: string } }> {
-    const resetToken = await this.authService.verifyResetCode(dto.email, dto.code);
-    return { data: { resetToken } };
-  }
- 
-  // ── POST /auth/update-password ──────────────────────────────────────────
-  // Step 3: User submits email + resetToken + new password.
-  // Backend validates the token, hashes the new password,
-  // updates the user record, and invalidates the token.
-  @Post('update-password')
-  @HttpCode(HttpStatus.OK)
-  async updatePassword(
-    @Body() dto: UpdatePasswordDto,
-  ): Promise<{ message: string }> {
-    await this.authService.updatePassword(
-      dto.email,
-      dto.resetToken,
-      dto.password,
-    );
-    return { message: 'Password updated successfully.' };
+  @UseGuards(PublicRateLimitGuard)
+  @ApiOperation({ summary: 'Deprecated — same as password-reset/request (emails a reset link, not a code)', deprecated: true })
+  async forgotPassword(@Body() dto: ForgotPasswordDto, @Req() req: ExpRequest): Promise<{ message: string }> {
+    return this.staffPasswords.requestReset(dto.email, req.ip ?? null);
   }
 
+  @Post('verify-reset-code')
+  @Public()
+  @ApiOperation({ summary: 'Retired — reset codes are no longer issued', deprecated: true })
+  @ApiResponse({ status: 410, description: 'Use the reset link sent by email' })
+  verifyResetCode(): never {
+    throw new GoneException('Password reset codes are no longer used — open the reset link sent to your email.');
+  }
+
+  @Post('update-password')
+  @Public()
+  @ApiOperation({ summary: 'Retired — use password-reset/reset with the emailed link', deprecated: true })
+  @ApiResponse({ status: 410, description: 'Use the reset link sent by email' })
+  updatePassword(): never {
+    throw new GoneException('Password reset codes are no longer used — open the reset link sent to your email.');
+  }
 
   @Get("roles")
   @ApiOperation({ summary: 'Get all roles' })
@@ -443,26 +447,21 @@ export class AuthController {
     summary: "Reset a user's password (admin)",
     description:
       'For a user who has forgotten their password and asked an administrator for help. ' +
-      "Sets the password to the default temporary password, ends the user's existing " +
-      "sessions and emails them. Only active, verified users in the admin's own " +
-      'organization (any, for SuperAdmin) can be reset, and never the caller themself.',
+      "The current password stops working, the user's sessions end, and they are emailed a " +
+      'single-use link (24 hours) to set a new password — no shared or temporary password. ' +
+      "Only active, verified users in the admin's own organization (any, for SuperAdmin) can be " +
+      'reset, never the caller themself, and never an authorized bid opener (they use their own reset).',
   })
   @ApiResponse({ status: 200, description: 'Password reset. emailSent is false if the notification failed.' })
   @ApiResponse({ status: 400, description: 'User is inactive/unverified, or is the caller' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Not authorised to reset a user outside your own organization' })
   @ApiResponse({ status: 404, description: 'User not found' })
-  async adminResetPassword(
-    @Param('uguid') uguid: string,
-    @Request() req,
-    @Req() expReq: ExpRequest,
-  ) {
+  async adminResetPassword(@Param('uguid') uguid: string, @Request() req) {
     const name = [req.user.firstName, req.user.lastName].filter(Boolean).join(' ').trim() || 'An administrator';
-    return this.authService.adminResetPassword(
-      uguid,
-      { organizationId: req.user.organizationId, role: req.user.role, userId: req.user.userId, name },
-      `${expReq.get('origin')}`,
-    );
+    return this.staffPasswords.adminReset(uguid, {
+      organizationId: req.user.organizationId, role: req.user.role, userId: req.user.userId, name,
+    });
   }
 
   @Patch(':uguid/status')

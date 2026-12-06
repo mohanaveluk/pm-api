@@ -48,8 +48,9 @@ export class RfqItem {
   @Column({ type: 'varchar', length: 36, nullable: true })
   requisitionItemId: string | null;
 
-  @Column({ length: 36 })
-  materialId: string;
+  /** Null for a line of an uploaded material list (FILE_UPLOAD). */
+  @Column({ type: 'varchar', length: 36, nullable: true })
+  materialId: string | null;
 
   // Snapshots of the requisition line.
   @Column({ length: 50 })

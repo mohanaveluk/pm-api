@@ -21,6 +21,7 @@ export enum MasterSequenceKey {
   PROJECT             = 'PROJECT',
   MATERIAL_REQUISITION = 'MATERIAL_REQUISITION',
   RFQ                 = 'RFQ',
+  ROLE                = 'ROLE',
 }
 
 // Codes are zero-padded to this width: 0001, 0002, … Sequences beyond 9999
@@ -51,7 +52,7 @@ export class MasterCodeService {
   async generateCode(
     queryRunner: QueryRunner,
     organizationId: string,
-    sequenceKey: MasterSequenceKey,
+    sequenceKey: MasterSequenceKey | string,
     padWidth: number = CODE_PAD_WIDTH,
   ): Promise<string> {
     let counter = await queryRunner.manager.findOne(MasterCodeCounter, {
@@ -95,7 +96,7 @@ export class MasterCodeService {
 
   // The code the next generateCode() would hand out — for display only (not
   // reserved: a concurrent create may take it first).
-  async previewCode(organizationId: string, sequenceKey: MasterSequenceKey, padWidth: number = CODE_PAD_WIDTH): Promise<string> {
+  async previewCode(organizationId: string, sequenceKey: MasterSequenceKey | string, padWidth: number = CODE_PAD_WIDTH): Promise<string> {
     const counter = await this.counterRepo.findOne({ where: { organizationId, sequenceKey } });
     return String(Number(counter?.lastSequence ?? 0) + 1).padStart(padWidth, '0');
   }

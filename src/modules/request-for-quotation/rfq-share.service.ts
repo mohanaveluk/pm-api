@@ -102,6 +102,9 @@ export class RfqShareService {
     }
 
     const includePrices = dto.includePrices === true;
+    if (includePrices && rfq.bidsSealed) {
+      throw new ConflictException('This is a sealed bid that has not been opened — its prices cannot be shared yet.');
+    }
     const shared = includePrices ? response : RfqShareService.withoutPrices(response);
     const message = (dto.message ?? '').trim() || null;
     const sender = { userId: actor.userId, email: actor.email, name: actor.name };

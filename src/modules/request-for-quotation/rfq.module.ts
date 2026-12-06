@@ -7,6 +7,7 @@ import { EmailModule } from 'src/shared/email/email.module';
 import { WorkflowTrackingModule } from '../workflow-tracking/workflow-tracking.module';
 import { NotificationModule } from '../notification/notification.module';
 import { UserProjectMappingModule } from '../user-project-mapping/user-project-mapping.module';
+import { ProjectContextModule } from '../project-context/project-context.module';
 import { User } from '../user/entity/user.entity';
 import { Project } from '../project/entities/project.entity';
 import { Client } from '../client/entities/client.entity';
@@ -69,6 +70,8 @@ import { RequisitionAllocationService } from './requisition-allocation.service';
     NotificationModule,
     // Only projects the buyer can see.
     UserProjectMappingModule,
+    // The active project of company users.
+    ProjectContextModule,
   ],
   providers: [
     MasterCodeService, CloudStorageService, RfqAccessService, RfqService, RfqVendorResponseService, RfqShareService,

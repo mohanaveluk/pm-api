@@ -2,7 +2,7 @@ import {
   BadRequestException, ConflictException, Injectable, NotFoundException, OnModuleInit, Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, DataSource, EntityManager, In, Not, Repository } from 'typeorm';
+import { Brackets, DataSource, EntityManager, In, Not, QueryRunner, Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { MasterCodeService, MasterSequenceKey } from 'src/common/services/master-code.service';
 import { CloudStorageService } from 'src/common/services/cloud-storage.service';
@@ -37,7 +37,9 @@ import { RfqVendorDeviation } from './entities/rfq-vendor-deviation.entity';
 import {
   BUYER_DOCUMENT_SECTIONS, RFQ_COMPLIANCE_EDITABLE_STATUSES, RFQ_DEFAULT_CHECKLIST, RFQ_DEFAULT_CONTENT,
   RFQ_DEFAULT_INSTRUCTIONS, RFQ_DEFAULT_SUBJECT, RFQ_READER_ROLES, RFQ_RELEASED_STATUSES, RFQ_STATUS_TRANSITIONS,
+  AVAILABLE_ITEM_SOURCES, FILE_UPLOAD_TYPE_MESSAGE, RFQ_NUMBER_DIGITS, PURCHASE_ORDER_SOURCE_MESSAGE, RfqNdaScope as RfqTypeOfBid,
   RFQ_NUMBER_PATTERN, RFQ_RESERVING_STATUSES, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqItemSource, RfqStatus, RfqVendorStatus,
+  RfqNdaScope, SEALED_BID_TYPES, SEALED_BID_TYPE_MESSAGE,
 } from './enums/rfq.enums';
 import {
   CreateRfqDto, RfqComplianceDto, RfqDocumentDto, RfqItemDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto,
@@ -147,7 +149,7 @@ export class RfqService implements OnModuleInit {
   // ── Editor sources ───────────────────────────────────────────────
 
   /** Defaults for a new RFQ: the letter's subject / content, the instructions, the buyer as contact. */
-  async defaults(actor: RfqActor, organizationId?: string): Promise<RfqDefaultsDto> {
+  async defaults(actor: RfqActor, organizationId?: string, project?: { projectId: string; projectName: string }): Promise<RfqDefaultsDto> {
     const me = await this.userRepo.findOne({ where: { id: actor.userId } });
     return {
       subject: RFQ_DEFAULT_SUBJECT,
@@ -157,7 +159,7 @@ export class RfqService implements OnModuleInit {
       contactEmail: me?.email ?? actor.email,
       contactPhone: me?.mobile || null,
       otherChargeTypes: RFQ_OTHER_CHARGE_TYPES,
-      nextRfqNumber: organizationId ? await this.masterCodeService.previewCode(organizationId, MasterSequenceKey.RFQ) : '',
+      nextRfqNumber: organizationId && project ? await this.previewRfqNumber(organizationId, project.projectId, project.projectName) : '',
     };
   }
 
@@ -274,12 +276,13 @@ export class RfqService implements OnModuleInit {
    * The RFQ being edited (all its revisions) does not count against the balance.
    */
   async requisitionContent(
-    organizationId: string, query: RfqRequisitionContentQueryDto, actor: RfqActor,
+    organizationId: string, query: RfqRequisitionContentQueryDto, actor: RfqActor, projectId?: string,
   ): Promise<RfqRequisitionContentDto> {
     this.access.assertBuyer(actor);
     if (!query.ids.length) return { items: [], compliances: [], deviations: [], documents: [] };
     const mrs = await this.mrRepo.find({
-      where: { id: In(query.ids), organizationId, isDeleted: false },
+      // Only requisitions of the active project, when there is one.
+      where: { id: In(query.ids), organizationId, isDeleted: false, ...(projectId ? { projectId } : {}) },
       relations: { items: true, compliances: true, deviations: true, documents: true },
     });
     const order = new Map(query.ids.map((id, i) => [id, i]));
@@ -500,6 +503,13 @@ export class RfqService implements OnModuleInit {
     };
   }
 
+  /** The project an RFQ revision belongs to (404 when it does not exist in the organization). */
+  async projectIdOf(organizationId: string, id: string): Promise<string> {
+    const rfq = await this.rfqRepo.findOne({ select: { id: true, projectId: true }, where: { id, organizationId, isDeleted: false } });
+    if (!rfq) throw new NotFoundException('RFQ not found');
+    return rfq.projectId;
+  }
+
   /** One revision for the signed-in user: the package, the vendors and the responses they may see. */
   async findOne(organizationId: string, id: string, actor: RfqActor): Promise<RfqResponseDto> {
     const rfq = await this.rfqRepo.findOne({
@@ -520,7 +530,7 @@ export class RfqService implements OnModuleInit {
       this.mrShortDescriptions((rfq.requisitions ?? []).map((q) => q.requisitionId)),
     ]);
     const latest = revisions[0];
-    return toResponse(rfq, {
+    const response = toResponse(rfq, {
       visibleVendors,
       shortDescriptions,
       revisions,
@@ -529,10 +539,39 @@ export class RfqService implements OnModuleInit {
       history,
       permissions: this.permissionsFor(rfq, viewer, own, actor),
     });
+    // Sealed bid: until the authorized quorum has opened the bids of this
+    // revision, the company sees who responded but not one price (screens,
+    // PDF, shares). A vendor always sees its own prices.
+    response.bidsSealed = internal && await this.bidsStillSealed(rfq);
+    return response.bidsSealed ? RfqService.withoutVendorPrices(response) : response;
+  }
+
+  /** A sealed-bid revision (issued) whose bids no opening session has opened yet. */
+  private async bidsStillSealed(rfq: Rfq): Promise<boolean> {
+    if (!rfq.sealedBid || rfq.status === RfqStatus.DRAFT) return false;
+    try {
+      const rows = await this.dataSource.query(
+        "SELECT 1 FROM bid_opening_sessions WHERE rfqId = ? AND status = 'OPENED' LIMIT 1", [rfq.id]);
+      return !rows.length;
+    } catch {
+      return true;
+    }
+  }
+
+  /** Every vendor price removed (totals, line prices, other charges). */
+  static withoutVendorPrices(r: RfqResponseDto): RfqResponseDto {
+    return {
+      ...r,
+      vendors: r.vendors.map((v) => ({ ...v, quotedTotal: null, quotedTotalUsd: null })),
+      responses: r.responses.map((x) => ({
+        ...x, quotedCurrency: null, quotedTotal: null, quotedTotalUsd: null, otherCharges: [],
+        quotes: x.quotes.map((q) => ({ ...q, unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null })),
+      })),
+    };
   }
 
   /** The RFQ revision as a PDF — once issued (a draft is not a document yet). */
-  async pdf(organizationId: string, id: string, actor: RfqActor): Promise<{ fileName: string; buffer: Buffer }> {
+  async pdf(organizationId: string, id: string, actor: RfqActor): Promise<{ fileName: string; buffer: Buffer; rfq: RfqResponseDto }> {
     const rfq = await this.findOne(organizationId, id, actor);
     if (rfq.status === RfqStatus.DRAFT) throw new ConflictException('A draft RFQ cannot be downloaded — issue it first.');
     const org = await this.dataSource.getRepository(Organization).findOne({
@@ -540,7 +579,7 @@ export class RfqService implements OnModuleInit {
     });
     const buffer = await this.pdfService.render(rfq, org?.organizationName ?? null);
     this.logger.log(`RFQ ${rfq.rfqNumber} Rev ${rfq.revisionNo} downloaded as PDF by ${actor.email}`, RfqService.name);
-    return { fileName: this.pdfService.fileName(rfq), buffer };
+    return { fileName: this.pdfService.fileName(rfq), buffer, rfq };
   }
 
   // ── Buyer: create / update ───────────────────────────────────────
@@ -552,11 +591,12 @@ export class RfqService implements OnModuleInit {
     if (clientId) await this.assertClient(organizationId, clientId);
     const vendors = await this.assertVendors(organizationId, dto.vendorIds ?? []);
     this.assertBidClosing(dto.bidClosingDate);
+    RfqService.assertSealedType(dto.sealedBid === true, dto.ndaScope ?? null);
     this.assertLetter({ vendorCount: vendors.length, bidClosingDate: dto.bidClosingDate ?? null });
     const materialSource = dto.materialSource ?? RfqItemSource.MATERIAL_REQUISITION;
 
     const requisitions = await this.assertRequisitions(organizationId, dto.requisitionIds ?? [], project.id);
-    this.assertSource(materialSource, requisitions.length, dto.items ?? []);
+    this.assertSource(materialSource, requisitions.length, dto.items ?? [], dto.ndaScope ?? null);
     const items = await this.resolveItems(organizationId, requisitions, dto.items ?? [], null);
     const compliances = this.resolveCompliances(dto.compliances ?? []);
     const documents = this.resolveDocuments(dto.documents ?? [], requisitions);
@@ -564,7 +604,8 @@ export class RfqService implements OnModuleInit {
 
     const saved = await this.masterCodeService.withGeneratedCode(organizationId, MasterSequenceKey.RFQ, async (code, queryRunner) => {
       const manager = queryRunner.manager;
-      const rfqNumber = blank(dto.rfqNumber) ?? code;
+      // Typed by the user, or the project's next number (ANT0000001).
+      const rfqNumber = blank(dto.rfqNumber) ?? await this.nextRfqNumber(queryRunner, organizationId, project.id, project.projectName);
       await this.assertNumberFree(manager, organizationId, rfqNumber, null);
 
       // The RFQ joins the workflow of the requisition it was raised from.
@@ -644,6 +685,9 @@ export class RfqService implements OnModuleInit {
     if (dto.clientId) await this.assertClient(organizationId, dto.clientId);
     const vendors = dto.vendorIds !== undefined ? await this.assertVendors(organizationId, dto.vendorIds) : null;
     if (dto.bidClosingDate !== undefined) this.assertBidClosing(dto.bidClosingDate);
+    if (draft && (dto.sealedBid !== undefined || dto.ndaScope !== undefined)) {
+      RfqService.assertSealedType(dto.sealedBid !== undefined ? dto.sealedBid : rfq.sealedBid, dto.ndaScope !== undefined ? dto.ndaScope : rfq.ndaScope);
+    }
     if (dto.rfqNumber !== undefined && rfq.revisionNo > 0 && (blank(dto.rfqNumber) ?? rfq.code) !== rfq.rfqNumber) {
       throw new BadRequestException('The RFQ number stays the same across revisions');
     }
@@ -662,8 +706,11 @@ export class RfqService implements OnModuleInit {
 
     const requisitionIds = dto.requisitionIds ?? rfq.requisitions.map((r) => r.requisitionId);
     const requisitions = await this.assertRequisitions(organizationId, requisitionIds, project.id);
+    const typeOfBid = dto.ndaScope !== undefined ? dto.ndaScope : rfq.ndaScope;
     if (draft && (dto.items !== undefined || dto.requisitionIds !== undefined || dto.materialSource !== undefined)) {
-      this.assertSource(materialSource, requisitions.length, dto.items ?? []);
+      this.assertSource(materialSource, requisitions.length, dto.items ?? [], typeOfBid ?? null);
+    } else if (draft) {
+      this.assertSourceType(materialSource, typeOfBid ?? null);
     }
     const except = await this.exclusionFor(organizationId, rfq.id);
     const items = dto.items !== undefined || dto.requisitionIds !== undefined
@@ -674,7 +721,7 @@ export class RfqService implements OnModuleInit {
 
     await this.dataSource.transaction(async (manager) => {
       if (draft) {
-        const rfqNumber = dto.rfqNumber !== undefined && rfq.revisionNo === 0 ? (blank(dto.rfqNumber) ?? rfq.code) : rfq.rfqNumber;
+        const rfqNumber = dto.rfqNumber !== undefined && rfq.revisionNo === 0 ? (blank(dto.rfqNumber) ?? rfq.rfqNumber) : rfq.rfqNumber;
         if (rfqNumber !== rfq.rfqNumber) {
           await this.assertNumberFree(manager, organizationId, rfqNumber, rfq.masterId);
           if (rfq.masterId) await manager.update(RfqMaster, { id: rfq.masterId }, { rfqNumber });
@@ -916,6 +963,7 @@ export class RfqService implements OnModuleInit {
       else if (v.vendor.vendorStatus !== VendorStatus.ACTIVE) issues.push(`vendor ${v.vendor.vendorName} is no longer active`);
     }
     if (!rfq.ndaScope) issues.push('choose the type of bid');
+    else if (rfq.sealedBid && !SEALED_BID_TYPES.includes(rfq.ndaScope)) issues.push('turn off Sealed Bid or choose a Commercial / Technical and Commercial type of bid');
     if (!rfq.bidClosingDate) issues.push('set the bid closing date');
     else if (String(rfq.bidClosingDate).slice(0, 10) < today()) issues.push('move the bid closing date to today or later');
     if (!blank(rfq.subject)) issues.push('enter the subject');
@@ -1113,9 +1161,17 @@ export class RfqService implements OnModuleInit {
    * Every line follows the RFQ's material source: requisition lines (from the
    * selected requisitions) or Material Master lines (no requisition) — never both.
    */
-  private assertSource(source: RfqItemSource, requisitionCount: number, items: RfqItemDto[]): void {
+  private assertSource(source: RfqItemSource, requisitionCount: number, items: RfqItemDto[], typeOfBid: RfqTypeOfBid | null): void {
     const sourceOf = (it: RfqItemDto) => it.source ?? RfqItemSource.MATERIAL_REQUISITION;
-    if (source === RfqItemSource.MATERIAL_MASTER) {
+    this.assertSourceType(source, typeOfBid);
+    if (source === RfqItemSource.FILE_UPLOAD) {
+      if (requisitionCount) {
+        throw new BadRequestException('The material source is Upload File — remove the material requisitions, or switch the source to Material Requisition');
+      }
+      if (items.some((it) => sourceOf(it) !== RfqItemSource.FILE_UPLOAD)) {
+        throw new BadRequestException('The material source is Upload File — every price-schedule line must come from the uploaded material list');
+      }
+    } else if (source === RfqItemSource.MATERIAL_MASTER) {
       if (requisitionCount) {
         throw new BadRequestException('The material source is Material Master — remove the material requisitions, or switch the source to Material Requisition');
       }
@@ -1125,6 +1181,51 @@ export class RfqService implements OnModuleInit {
     } else if (items.some((it) => sourceOf(it) !== RfqItemSource.MATERIAL_REQUISITION)) {
       throw new BadRequestException('The material source is Material Requisition — every price-schedule line must come from a selected requisition');
     }
+  }
+
+  /** Purchase Orders wait for their module; an uploaded material list is for Budgetary RFQs only. */
+  private assertSourceType(source: RfqItemSource, typeOfBid: RfqTypeOfBid | null): void {
+    if (!AVAILABLE_ITEM_SOURCES.includes(source)) throw new BadRequestException(PURCHASE_ORDER_SOURCE_MESSAGE);
+    if (source === RfqItemSource.FILE_UPLOAD && typeOfBid !== RfqTypeOfBid.BUDGETARY) throw new BadRequestException(FILE_UPLOAD_TYPE_MESSAGE);
+  }
+
+  // ── RFQ numbers: project prefix + 7-digit sequence per project ──
+
+  /** "ANT" for "Anthur Pharma": the first three letters / digits of the project name, upper case. */
+  static rfqNumberPrefix(projectName: string | null | undefined): string {
+    const clean = (projectName ?? '').normalize('NFKD').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    return clean ? clean.slice(0, 3).padEnd(3, 'X') : 'RFQ';
+  }
+
+  private static rfqNumberKey(projectId: string): string { return `RFQ_NO:${projectId}`; }
+
+  /** What the next generated number will be (display only — not reserved). */
+  private async previewRfqNumber(organizationId: string, projectId: string, projectName: string): Promise<string> {
+    const seq = await this.masterCodeService.previewCode(organizationId, RfqService.rfqNumberKey(projectId), RFQ_NUMBER_DIGITS);
+    return RfqService.rfqNumberPrefix(projectName) + seq;
+  }
+
+  /**
+   * The project's next RFQ number, inside the create transaction (the counter
+   * row is locked, so two buyers never get the same number). A number already
+   * taken — typed by hand, or by another project with the same prefix — is
+   * skipped.
+   */
+  private async nextRfqNumber(queryRunner: QueryRunner, organizationId: string, projectId: string, projectName: string): Promise<string> {
+    const prefix = RfqService.rfqNumberPrefix(projectName);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const seq = await this.masterCodeService.generateCode(queryRunner, organizationId, RfqService.rfqNumberKey(projectId), RFQ_NUMBER_DIGITS);
+      const candidate = prefix + seq;
+      const used = await queryRunner.manager.count(RfqMaster, { where: { organizationId, rfqNumber: candidate, isDeleted: false } })
+        + await queryRunner.manager.count(Rfq, { where: { organizationId, rfqNumber: candidate, isDeleted: false } });
+      if (!used) return candidate;
+    }
+    throw new ConflictException('Could not find a free RFQ number — type one');
+  }
+
+  /** Sealed Bid only with a priced type of bid (Commercial, Technical and Commercial). */
+  static assertSealedType(sealedBid: boolean, ndaScope: RfqNdaScope | null): void {
+    if (sealedBid && ndaScope && !SEALED_BID_TYPES.includes(ndaScope)) throw new BadRequestException(SEALED_BID_TYPE_MESSAGE);
   }
 
   private assertBidClosing(date: string | null | undefined): void {
@@ -1203,6 +1304,25 @@ export class RfqService implements OnModuleInit {
 
     return items.map((it, index) => {
       const base = { unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null, deliveryDuration: null, remarks: null };
+      if (sourceOf(it) === RfqItemSource.FILE_UPLOAD) {
+        const description = it.description?.trim();
+        const uom = it.uom?.trim();
+        if (!description || !uom) throw new BadRequestException(`Price-schedule line ${index + 1}: enter the description and UOM`);
+        return {
+          ...base,
+          lineNumber: index + 1,
+          source: RfqItemSource.FILE_UPLOAD,
+          requisitionId: null,
+          mrNumber: null,
+          requisitionItemId: null,
+          materialId: null,
+          itemCode: it.itemCode?.trim() || `L${String(index + 1).padStart(3, '0')}`,
+          description,
+          uom,
+          mrQuantity: null,
+          rfqQuantity: it.rfqQuantity,
+        };
+      }
       if (sourceOf(it) === RfqItemSource.MATERIAL_MASTER) {
         const m = materialById.get(it.materialId as string);
         if (!m) throw new BadRequestException(`Price-schedule line ${index + 1}: the material was not found in the Material Master`);

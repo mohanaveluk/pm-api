@@ -92,13 +92,26 @@ export const RFQ_RESERVING_STATUSES: readonly RfqStatus[] = [
 ];
 
 /** RFQ numbers: letters / digits first, then letters, digits, spaces, - _ / . (max 50). */
+/** Generated RFQ numbers: project prefix (3) + this many digits — ANT0000001. */
+export const RFQ_NUMBER_DIGITS = 7;
 export const RFQ_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 \-_/.]{0,49}$/;
 
 /** Where a price-schedule line came from (also the RFQ's material source, chosen on the RFQ Letter). */
 export enum RfqItemSource {
   MATERIAL_REQUISITION = 'MATERIAL_REQUISITION',
   MATERIAL_MASTER      = 'MATERIAL_MASTER',
+  /** Lines of earlier Purchase Orders — reserved: there is no Purchase Order module yet, so it is refused. */
+  PURCHASE_ORDER       = 'PURCHASE_ORDER',
+  /** Lines read from an uploaded material list (Excel / CSV), or one lump-sum line for a PDF list. Budgetary RFQs only. */
+  FILE_UPLOAD          = 'FILE_UPLOAD',
 }
+
+/** Sources the API accepts today (PURCHASE_ORDER waits for the Purchase Order module). */
+export const AVAILABLE_ITEM_SOURCES: readonly RfqItemSource[] = [
+  RfqItemSource.MATERIAL_REQUISITION, RfqItemSource.MATERIAL_MASTER, RfqItemSource.FILE_UPLOAD,
+];
+export const PURCHASE_ORDER_SOURCE_MESSAGE = 'Purchase Orders are not available yet — choose another material source';
+export const FILE_UPLOAD_TYPE_MESSAGE = 'Uploading a material list is allowed only for Budgetary RFQs';
 
 
 /** Type of Bid: what the vendor bids (shown as "Type of Bid"; stored in rfqs.ndaScope). */
@@ -109,6 +122,12 @@ export enum RfqNdaScope {
   BUDGETARY = 'BUDGETARY',
 }
 
+/** A sealed bid is opened by authorizers to release prices, so it only makes sense for a priced type of bid. */
+export const SEALED_BID_TYPES: readonly RfqNdaScope[] = [RfqNdaScope.COMMERCIAL, RfqNdaScope.TECHNICAL_AND_COMMERCIAL];
+/** Types of bid in which the vendor quotes no prices in the price schedule (Technical: none at all). */
+export const PRICE_FREE_TYPES: readonly RfqNdaScope[] = [RfqNdaScope.TECHNICAL];
+export const SEALED_BID_TYPE_MESSAGE = 'Sealed Bid is allowed only for Commercial or Technical and Commercial RFQs.';
+
 /** Where in the RFQ package a document belongs. */
 export enum RfqDocumentSection {
   TERMS_AND_CONDITIONS      = 'TERMS_AND_CONDITIONS',
@@ -117,6 +136,8 @@ export enum RfqDocumentSection {
   SCOPE_ASSOCIATED          = 'SCOPE_ASSOCIATED',
   TECHNICAL_SPECIFICATION   = 'TECHNICAL_SPECIFICATION',
   DRAWING_DATASHEET         = 'DRAWING_DATASHEET',
+  /** The uploaded material list (Excel / PDF) of a Budgetary RFQ (material source FILE_UPLOAD). */
+  MATERIAL_LIST             = 'MATERIAL_LIST',
   /** The vendor's: chosen from its Vendor Master documents or uploaded. */
   VENDOR_QUALIFICATION      = 'VENDOR_QUALIFICATION',
   /** The vendor's, attached to its RFQ Acknowledgement Form. */
@@ -131,6 +152,7 @@ export const BUYER_DOCUMENT_SECTIONS: readonly RfqDocumentSection[] = [
   RfqDocumentSection.SCOPE_ASSOCIATED,
   RfqDocumentSection.TECHNICAL_SPECIFICATION,
   RfqDocumentSection.DRAWING_DATASHEET,
+  RfqDocumentSection.MATERIAL_LIST,
 ];
 
 /** Sections a vendor manages on its own response (rfqVendorId set). */

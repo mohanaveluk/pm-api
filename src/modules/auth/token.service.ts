@@ -5,7 +5,6 @@ import { Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { RefreshToken } from '../user/entity/refresh-token.entity';
 import { User } from '../user/entity/user.entity';
-import { identity } from 'rxjs';
 
 
 @Injectable()
@@ -16,19 +15,25 @@ export class TokenService {
     private refreshTokenRepository: Repository<RefreshToken>,
   ) {}
 
+  /**
+   * The access-token claims. Sign-in and refresh must use the same shape:
+   * JwtStrategy finds the user by `sub` (user.id), and the app reads the
+   * organization and role from the token.
+   */
+  private payloadFor(user: User) {
+    return {
+      sub: user.id,
+      email: user.email,
+      first_name: user.first_name,
+      last_name: user.last_name,
+      username: user.first_name + ' ' + user.last_name,
+      organizationId: user.organizationId || null,
+      role: user.role || null,
+    };
+  }
+
   async generateTokens(user: User) {
-
-    const payload = {
-        sub: user.id,
-        email: user.email,
-        first_name: user.first_name,
-        last_name: user.last_name,
-        username: user.first_name + ' ' + user.last_name,
-        organizationId: user.organizationId || null,
-        role: user.role || null,
-      };
-
-    const accessToken = this.jwtService.sign(payload);
+    const accessToken = this.jwtService.sign(this.payloadFor(user));
     /*const accessToken = this.jwtService.sign(payload, {
       secret: process.env.JWT_SECRET,
       expiresIn: '15m', // Access token expires in 15 minutes
@@ -75,7 +80,7 @@ export class TokenService {
   async refreshAccessToken(refreshToken: string) {
     const token = await this.refreshTokenRepository.findOne({
       where: { token: refreshToken, isRevoked: false },
-      relations: ['user'],
+      relations: ['user', 'user.role'],
     });
 
     if (!token) {
@@ -86,14 +91,12 @@ export class TokenService {
       throw new Error('Refresh token has expired');
     }
 
-    const payload = { 
-        sub: token.user.uguid, 
-        email: token.user.email,
-        firstName: token.user.first_name,
-        lastName: token.user.last_name,
-      };
+    // A removed or deactivated account cannot extend its session.
+    if (!token.user || token.user.is_deleted || Number(token.user.is_active) === 0) {
+      throw new Error('Invalid refresh token');
+    }
 
-    const newAccessToken = this.jwtService.sign(payload);
+    const newAccessToken = this.jwtService.sign(this.payloadFor(token.user));
     /*const newAccessToken = this.jwtService.sign(payload, {
       secret: process.env.JWT_SECRET,
       expiresIn: '15m',
