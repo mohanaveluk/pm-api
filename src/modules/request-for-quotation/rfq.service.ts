@@ -33,6 +33,8 @@ import { RfqDocument } from './entities/rfq-document.entity';
 import { RfqCompliance } from './entities/rfq-compliance.entity';
 import { RfqVendor } from './entities/rfq-vendor.entity';
 import { RfqVendorChecklistItem } from './entities/rfq-vendor-checklist-item.entity';
+import { RfqChecklistItem } from './entities/rfq-checklist-item.entity';
+import { PDF_LUMP_SUM_PREFIX, RfqMaterialLinkService } from './rfq-material-link.service';
 import { RfqVendorDeviation } from './entities/rfq-vendor-deviation.entity';
 import {
   BUYER_DOCUMENT_SECTIONS, RFQ_COMPLIANCE_EDITABLE_STATUSES, RFQ_DEFAULT_CHECKLIST, RFQ_DEFAULT_CONTENT,
@@ -42,7 +44,7 @@ import {
   RfqNdaScope, SEALED_BID_TYPES, SEALED_BID_TYPE_MESSAGE,
 } from './enums/rfq.enums';
 import {
-  CreateRfqDto, RfqComplianceDto, RfqDocumentDto, RfqItemDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto,
+  CreateRfqDto, RfqChecklistTemplateItemDto, RfqComplianceDto, RfqDocumentDto, RfqItemDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto,
   RfqRequisitionOptionsQueryDto, RfqVendorOptionsQueryDto, UpdateRfqDto, UpdateRfqStatusDto,
 } from './dto/rfq-request.dto';
 import {
@@ -53,7 +55,7 @@ import {
 import { RfqNotificationService } from './rfq-notification.service';
 import { RfqPdfService } from './rfq-pdf.service';
 import { RfqAccessService, RfqActor, RfqViewer } from './rfq-access.service';
-import { addressOf, round, toListItem, toResponse, toVendorEntry } from './rfq-mapper';
+import { addressOf, checklistTemplate, round, toListItem, toResponse, toVendorEntry } from './rfq-mapper';
 import { AllocationExclusion, LineAllocation, RequisitionAllocationService } from './requisition-allocation.service';
 
 export type { RfqActor } from './rfq-access.service';
@@ -91,11 +93,19 @@ export const RFQ_OTHER_CHARGE_TYPES = [
 
 /** Everything findOne loads for a revision (child collections in separate queries — no cartesian joins). */
 const FULL_RELATIONS = {
-  project: true, client: true, requisitions: true, items: true, documents: true, compliances: true,
+  project: true, client: true, requisitions: true, items: true, documents: true, compliances: true, checklist: true,
   vendors: { vendor: { addresses: true }, quotes: true, otherCharges: true, checklist: true, complianceAnswers: true, deviations: true },
 } as const;
 
-const today = (): string => new Date().toISOString().slice(0, 10);
+const isoDay = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+/** Today's calendar date where the server runs (not UTC: an evening in the Americas is already tomorrow in UTC). */
+const today = (): string => isoDay(new Date());
+/**
+ * The earliest date it still is anywhere (UTC−12). A bid closing date is checked against this,
+ * so a buyer whose day is behind the server's (or UTC's) can still pick their own today.
+ */
+export const earliestToday = (now = new Date()): string => new Date(now.getTime() - 12 * 3600_000).toISOString().slice(0, 10);
 const blank = (v: string | null | undefined): string | null => (v ?? '').trim() || null;
 
 /**
@@ -134,6 +144,7 @@ export class RfqService implements OnModuleInit {
     private readonly logger: CustomLoggerService,
     @Optional() private readonly notifications?: NotificationService,
     @Optional() private readonly projectAccess?: UserProjectAccessService,
+    @Optional() private readonly materialLink?: RfqMaterialLinkService,
   ) {}
 
   /** RFQ steps concern the buyer who created it (the actor is excluded by the notifier). */
@@ -634,6 +645,7 @@ export class RfqService implements OnModuleInit {
     const items = await this.resolveItems(organizationId, requisitions, dto.items ?? [], null);
     const compliances = this.resolveCompliances(dto.compliances ?? []);
     const documents = this.resolveDocuments(dto.documents ?? [], requisitions);
+    const checklist = dto.checklist !== undefined ? RfqService.resolveChecklist(dto.checklist) : RfqService.resolveChecklist(RFQ_DEFAULT_CHECKLIST);
     const defaults = await this.defaults(actor);
 
     const saved = await this.masterCodeService.withGeneratedCode(organizationId, MasterSequenceKey.RFQ, async (code, queryRunner) => {
@@ -678,8 +690,10 @@ export class RfqService implements OnModuleInit {
       await manager.update(RfqMaster, { id: master.id }, { latestRevisionId: rfq.id });
 
       await this.writeRequisitions(manager, rfq, requisitions);
+      await this.linkUploadedLines(manager, rfq, items, documents, actor);
       await this.writeItems(manager, rfq, items);
       await this.writeCompliances(manager, rfq, compliances, requisitions, []);
+      await this.writeChecklist(manager, rfq, checklist);
       await this.writeDocuments(manager, rfq, documents, actor.email);
       await this.writeVendors(manager, rfq, vendors);
       await this.record(manager, rfq, actor, WorkflowAction.CREATED, null, RfqStatus.DRAFT, {
@@ -752,6 +766,7 @@ export class RfqService implements OnModuleInit {
       : null;
     const compliances = dto.compliances !== undefined ? this.resolveCompliances(dto.compliances) : null;
     const documents = dto.documents !== undefined ? this.resolveDocuments(dto.documents, requisitions) : null;
+    const checklist = dto.checklist !== undefined ? RfqService.resolveChecklist(dto.checklist) : null;
 
     await this.dataSource.transaction(async (manager) => {
       if (draft) {
@@ -779,10 +794,18 @@ export class RfqService implements OnModuleInit {
         await this.writeRequisitions(manager, rfq, requisitions);
       }
       if (items) {
+        await this.linkUploadedLines(manager, rfq, items, documents ?? await manager.find(RfqDocument, {
+          where: { rfqId: rfq.id, section: RfqDocumentSection.MATERIAL_LIST },
+          select: { id: true, documentUrl: true, section: true, fileName: true, mimeType: true },
+        }), actor);
         await manager.delete(RfqItem, { rfqId: rfq.id });
         await this.writeItems(manager, rfq, items);
       }
       if (compliances) await this.writeCompliances(manager, rfq, compliances, requisitions, existing ?? []);
+      if (checklist) {
+        await manager.delete(RfqChecklistItem, { rfqId: rfq.id });
+        await this.writeChecklist(manager, rfq, checklist);
+      }
       if (documents) {
         await manager.createQueryBuilder().delete().from(RfqDocument)
           .where('rfqId = :rfqId AND rfqVendorId IS NULL AND section IN (:...sections)', {
@@ -831,7 +854,7 @@ export class RfqService implements OnModuleInit {
 
       const full = await manager.findOne(Rfq, {
         where: { id: source.id },
-        relations: { requisitions: true, items: true, compliances: true, documents: true, vendors: true },
+        relations: { requisitions: true, items: true, compliances: true, documents: true, vendors: true, checklist: true },
         relationLoadStrategy: 'query',
       });
       const revisionNo = master.latestRevisionNo + 1;
@@ -867,6 +890,8 @@ export class RfqService implements OnModuleInit {
           vendorResponse: null, compliant: null, remarks: null,
         }));
       }
+      // The new revision starts from this revision's checklist (editable again until it is issued).
+      await this.writeChecklist(manager, next, checklistTemplate(full!));
       for (const d of (full!.documents ?? []).filter((x) => !x.rfqVendorId && BUYER_DOCUMENT_SECTIONS.includes(x.section))) {
         const { id: _id, rfqId: _rid, rfq: _rfq, uploadedAt: _u, ...doc } = d;
         await manager.save(RfqDocument, manager.create(RfqDocument, { ...doc, rfqId: next.id }));
@@ -902,12 +927,14 @@ export class RfqService implements OnModuleInit {
     this.access.assertBuyer(actor);
     const rfq = await this.rfqRepo.findOne({
       where: { id, organizationId, isDeleted: false },
-      relations: { vendors: { vendor: true }, items: true, requisitions: true },
+      relations: { vendors: { vendor: true }, items: true, requisitions: true, checklist: true },
       relationLoadStrategy: 'query',
     });
     if (!rfq) throw new NotFoundException('RFQ not found');
     this.assertLatest(rfq);
     if (rfq.status !== RfqStatus.DRAFT) throw new ConflictException('Only a draft revision can be issued');
+    // Each vendor answers the checklist as the buyer left it.
+    const checklistItems = checklistTemplate(rfq);
 
     const issues = this.issueBlockers(rfq);
     if (issues.length) throw new BadRequestException(`Before issuing the RFQ, ${issues.join('; ')}.`);
@@ -945,7 +972,7 @@ export class RfqService implements OnModuleInit {
           emailError: null,
         });
         await manager.delete(RfqVendorChecklistItem, { rfqVendorId: v.id });
-        for (const [index, c] of RFQ_DEFAULT_CHECKLIST.entries()) {
+        for (const [index, c] of checklistItems.entries()) {
           await manager.save(RfqVendorChecklistItem, manager.create(RfqVendorChecklistItem, {
             organizationId, rfqVendorId: v.id, section: c.section, key: c.key, label: c.label, sequence: index + 1,
             provided: null, reason: null,
@@ -999,7 +1026,7 @@ export class RfqService implements OnModuleInit {
     if (!rfq.ndaScope) issues.push('choose the type of bid');
     else if (rfq.sealedBid && !SEALED_BID_TYPES.includes(rfq.ndaScope)) issues.push('turn off Sealed Bid or choose a Commercial / Technical and Commercial type of bid');
     if (!rfq.bidClosingDate) issues.push('set the bid closing date');
-    else if (String(rfq.bidClosingDate).slice(0, 10) < today()) issues.push('move the bid closing date to today or later');
+    else if (String(rfq.bidClosingDate).slice(0, 10) < earliestToday()) issues.push('move the bid closing date to today or later');
     if (!blank(rfq.subject)) issues.push('enter the subject');
     if (!rfq.items?.length) issues.push('add at least one item to the price schedule');
     return issues;
@@ -1329,7 +1356,7 @@ export class RfqService implements OnModuleInit {
   }
 
   private assertBidClosing(date: string | null | undefined): void {
-    if (date && date < today()) throw new BadRequestException('The bid closing date must be today or later');
+    if (date && date.slice(0, 10) < earliestToday()) throw new BadRequestException('The bid closing date must be today or later');
   }
 
   /** RFQ numbers are unique per organization (across RFQs — revisions share theirs). */
@@ -1403,7 +1430,7 @@ export class RfqService implements OnModuleInit {
     const fromMaster = new Set<string>();
 
     return items.map((it, index) => {
-      const base = { unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null, deliveryDuration: null, remarks: null };
+      const base = { unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null, deliveryDuration: null, remarks: null, materialListUrl: null as string | null };
       if (sourceOf(it) === RfqItemSource.FILE_UPLOAD) {
         const description = it.description?.trim();
         const uom = it.uom?.trim();
@@ -1415,12 +1442,14 @@ export class RfqService implements OnModuleInit {
           requisitionId: null,
           mrNumber: null,
           requisitionItemId: null,
-          materialId: null,
-          itemCode: it.itemCode?.trim() || `L${String(index + 1).padStart(3, '0')}`,
+          // Linked to (or added to) the Material Master when saved — see RfqMaterialLinkService.
+          materialId: null as string | null,
+          itemCode: it.itemCode?.trim() || '',
           description,
           uom,
           mrQuantity: null,
           rfqQuantity: it.rfqQuantity,
+          materialListUrl: it.materialListUrl?.trim() || null,
         };
       }
       if (sourceOf(it) === RfqItemSource.MATERIAL_MASTER) {
@@ -1484,6 +1513,48 @@ export class RfqService implements OnModuleInit {
     return { rfqId, masterId: rfq?.masterId ?? null };
   }
 
+  /**
+   * The buyer's checklist, validated: at least one item, a label per item, no
+   * item twice in a section. Kept items keep their key; new ones get ITEM_<n>.
+   */
+  static resolveChecklist(
+    rows: ReadonlyArray<Pick<RfqChecklistTemplateItemDto, 'section' | 'label'> & { key?: string }>,
+  ): Array<{ section: RfqChecklistTemplateItemDto['section']; key: string; label: string }> {
+    if (!rows.length) throw new BadRequestException('Keep at least one checklist item');
+    const keys = new Set<string>();
+    const labels = new Set<string>();
+    const out = rows.map((r, i) => {
+      const label = (r.label ?? '').trim();
+      if (!label) throw new BadRequestException(`Checklist item ${i + 1}: enter the item`);
+      const id = `${r.section}|${label.toLowerCase()}`;
+      if (labels.has(id)) throw new BadRequestException(`Checklist — "${label}" is listed twice`);
+      labels.add(id);
+      const key = r.key && /^[A-Z0-9_]{1,50}$/.test(r.key) && !keys.has(r.key) ? r.key : '';
+      if (key) keys.add(key);
+      return { section: r.section, key, label };
+    });
+    let n = 1;
+    for (const c of out) {
+      if (c.key) continue;
+      while (keys.has(`ITEM_${n}`)) n++;
+      c.key = `ITEM_${n}`;
+      keys.add(c.key);
+    }
+    return out;
+  }
+
+  private async writeChecklist(
+    manager: EntityManager, rfq: Pick<Rfq, 'id' | 'organizationId'>,
+    rows: ReadonlyArray<{ section: RfqChecklistTemplateItemDto['section']; key: string; label: string }>,
+  ): Promise<void> {
+    for (const [index, c] of rows.entries()) {
+      await manager.save(RfqChecklistItem, manager.create(RfqChecklistItem, {
+        organizationId: rfq.organizationId, rfqId: rfq.id, section: c.section, key: c.key, label: c.label,
+        sequence: index + 1, provided: null, reason: null,
+      }));
+    }
+  }
+
   private resolveCompliances(rows: RfqComplianceDto[]) {
     return rows.map((r, index) => {
       const requirement = r.requirement?.trim() ?? '';
@@ -1513,6 +1584,37 @@ export class RfqService implements OnModuleInit {
       await manager.save(RfqRequisition, manager.create(RfqRequisition, {
         organizationId: rfq.organizationId, rfqId: rfq.id, requisitionId: mr.id, mrNumber: mr.mrNumber, sequence: index + 1,
       }));
+    }
+  }
+
+  /**
+   * Uploaded lines: keep the link to their material list file only while that
+   * file is on the RFQ, and link each line to the Material Master (adding the
+   * material when it is not there yet) — in the save transaction.
+   */
+  private async linkUploadedLines(
+    manager: EntityManager, rfq: Rfq, items: Awaited<ReturnType<RfqService['resolveItems']>>,
+    documents: ReadonlyArray<{ section: RfqDocumentSection; documentUrl: string; fileName?: string | null; mimeType?: string | null }>,
+    actor: RfqActor,
+  ): Promise<void> {
+    if (!items.some((i) => i.source === RfqItemSource.FILE_UPLOAD)) return;
+    const listDocs = documents.filter((d) => d.section === RfqDocumentSection.MATERIAL_LIST);
+    const lists = new Set(listDocs.map((d) => d.documentUrl));
+    // A PDF list is not read line by line: its single lump-sum line is not a material.
+    const pdfLists = new Set(listDocs
+      .filter((d) => /\.pdf$/i.test(d.fileName ?? '') || d.mimeType === 'application/pdf').map((d) => d.documentUrl));
+    for (const i of items) {
+      if (i.source === RfqItemSource.FILE_UPLOAD && i.materialListUrl && !lists.has(i.materialListUrl)) {
+        i.materialListUrl = null;
+      }
+    }
+    if (!this.materialLink) return;
+    const added = await this.materialLink.link(manager, rfq.organizationId, items, actor, rfq.rfqNumber, (line) => {
+      const url = (line as { materialListUrl?: string | null }).materialListUrl;
+      return (!!url && pdfLists.has(url)) || line.description.startsWith(PDF_LUMP_SUM_PREFIX);
+    });
+    if (added.length) {
+      this.logger.log(`RFQ ${rfq.rfqNumber}: ${added.length} material(s) added to the Material Master from the uploaded list by ${actor.email}`, RfqService.name);
     }
   }
 

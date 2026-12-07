@@ -47,6 +47,12 @@ import { RfqNotificationService } from './rfq-notification.service';
 import { RfqPdfService } from './rfq-pdf.service';
 import { RfqController } from './rfq.controller';
 import { RequisitionAllocationService } from './requisition-allocation.service';
+import { RfqMaterialLinkService } from './rfq-material-link.service';
+import { MaterialCodeService } from '../material/material-code.service';
+import { MaterialCodeCounter } from '../material/entities/material-code-counter.entity';
+import { MaterialCategory } from '../material-category/entities/material-category.entity';
+import { MaterialGroup } from '../material-group/entities/material-group.entity';
+import { UnitOfMeasurement } from '../unit-of-measurement/entities/unit-of-measurement.entity';
 
 @Module({
   imports: [
@@ -59,8 +65,9 @@ import { RequisitionAllocationService } from './requisition-allocation.service';
       RfqOtherCharge, RfqChecklistItem, RfqDeviation, RfqAcknowledgement,
       MaterialRequisition, MaterialRequisitionItem, MaterialRequisitionDocument,
       MaterialRequisitionCompliance, MaterialRequisitionDeviation, MaterialRequisitionParticipant,
-      // Price-schedule lines picked straight from the Material Master.
-      Material,
+      // Price-schedule lines picked straight from the Material Master; uploaded lines are linked
+      // to it (and missing materials added, with their category / group / unit) when saved.
+      Material, MaterialCodeCounter, MaterialCategory, MaterialGroup, UnitOfMeasurement,
       Project, Client, Vendor, VendorAddress, VendorDocument, User, MasterCodeCounter,
     ]),
     // The RFQ emails (each vendor separately), the buyer's notice and shared responses.
@@ -76,6 +83,7 @@ import { RequisitionAllocationService } from './requisition-allocation.service';
   providers: [
     MasterCodeService, CloudStorageService, RfqAccessService, RfqService, RfqVendorResponseService, RfqShareService,
     RfqNotificationService, RfqPdfService, RfqLegacyMigrationService, RequisitionAllocationService,
+    MaterialCodeService, RfqMaterialLinkService,
   ],
   controllers: [RfqController],
   exports: [RfqService, RequisitionAllocationService],
