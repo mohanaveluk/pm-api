@@ -48,9 +48,13 @@ export class RfqItem {
   @Column({ type: 'varchar', length: 36, nullable: true })
   requisitionItemId: string | null;
 
-  /** Null for a line of an uploaded material list (FILE_UPLOAD). */
+  /** The Material Master material (an uploaded line is linked — or added — when the RFQ is saved). */
   @Column({ type: 'varchar', length: 36, nullable: true })
   materialId: string | null;
+
+  /** Uploaded line (FILE_UPLOAD): the material list file it was read from (its document URL). */
+  @Column({ type: 'varchar', length: 1000, nullable: true })
+  materialListUrl: string | null;
 
   // Snapshots of the requisition line.
   @Column({ length: 50 })

@@ -19,7 +19,8 @@ export class RfqItemResponseDto {
   @ApiPropertyOptional({ description: 'Null for a Material Master line' }) requisitionId: string | null;
   @ApiPropertyOptional() mrNumber: string | null;
   @ApiPropertyOptional() requisitionItemId: string | null;
-  @ApiPropertyOptional({ description: 'Null for a line of an uploaded material list' }) materialId: string | null;
+  @ApiPropertyOptional({ description: 'The Material Master material (uploaded lines are linked when the RFQ is saved)' }) materialId: string | null;
+  @ApiPropertyOptional({ description: 'Uploaded line: the material list file (document URL) it was read from' }) materialListUrl: string | null;
   @ApiProperty() itemCode: string;
   @ApiProperty() description: string;
   @ApiPropertyOptional() uom: string | null;
@@ -73,6 +74,15 @@ export class RfqOtherChargeResponseDto {
   @ApiProperty() title: string;
   @ApiPropertyOptional({ description: 'Optional description of the charge' }) description: string | null;
   @ApiProperty() amount: number;
+}
+
+/** An item of the RFQ's bid checklist (no answers — those are per vendor). */
+export class RfqChecklistTemplateItemResponseDto {
+  @ApiProperty({ description: 'Empty for the default checklist of an RFQ that never stored its own' }) id: string;
+  @ApiProperty({ enum: RfqChecklistSection }) section: RfqChecklistSection;
+  @ApiProperty() key: string;
+  @ApiProperty() label: string;
+  @ApiProperty() sequence: number;
 }
 
 export class RfqChecklistItemResponseDto {
@@ -254,6 +264,8 @@ export class RfqResponseDto extends RfqListItemDto {
   @ApiProperty({ type: [RfqItemResponseDto] }) items: RfqItemResponseDto[];
   @ApiProperty({ type: [RfqDocumentResponseDto], description: "The buyer's package documents" }) documents: RfqDocumentResponseDto[];
   @ApiProperty({ type: [RfqComplianceResponseDto] }) compliances: RfqComplianceResponseDto[];
+  @ApiProperty({ type: [RfqChecklistTemplateItemResponseDto], description: "The RFQ's bid checklist (the buyer edits it until issue)" })
+  checklistItems: RfqChecklistTemplateItemResponseDto[];
   @ApiProperty({ type: [RfqVendorEntryDto], description: 'The vendors (a vendor sees only itself)' }) vendors: RfqVendorEntryDto[];
   @ApiProperty({ type: [RfqVendorResponseDetailDto], description: "Vendor responses (a vendor sees only its own)" })
   responses: RfqVendorResponseDetailDto[];

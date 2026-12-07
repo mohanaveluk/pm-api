@@ -2,7 +2,8 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import { RfqService } from './rfq.service';
 import { buildMaterialListTemplate, parseMaterialList } from './rfq-material-list.parser';
-import { PURCHASE_ORDER_SOURCE_MESSAGE, RfqItemSource, RfqNdaScope } from './enums/rfq.enums';
+import { PURCHASE_ORDER_SOURCE_MESSAGE, RFQ_DEFAULT_CHECKLIST, RfqChecklistSection, RfqItemSource, RfqNdaScope } from './enums/rfq.enums';
+import { checklistTemplate } from './rfq-mapper';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
 const PROJECT = '22222222-2222-2222-2222-222222222222';
@@ -197,5 +198,51 @@ describe('Material list template', () => {
       { row: 2, itemCode: null, description: 'Carbon steel pipe 2" SCH 40', uom: 'M', quantity: 120 },
       { row: 3, itemCode: null, description: 'Gate valve 2" 150#', uom: 'EA', quantity: 4 },
     ]);
+  });
+});
+
+describe('RFQ bid checklist (buyer-edited until issue)', () => {
+  const T = RfqChecklistSection.TECHNICAL;
+  const C = RfqChecklistSection.COMMERCIAL;
+
+  it('keeps the keys of kept items and gives new items ITEM_<n>', () => {
+    const out = RfqService.resolveChecklist([
+      { key: 'DATASHEETS', section: T, label: ' Datasheets ' },
+      { section: T, label: 'Test certificates' },
+      { section: C, label: 'Bank guarantee' },
+    ]);
+    expect(out).toEqual([
+      { key: 'DATASHEETS', section: T, label: 'Datasheets' },
+      { key: 'ITEM_1', section: T, label: 'Test certificates' },
+      { key: 'ITEM_2', section: C, label: 'Bank guarantee' },
+    ]);
+  });
+
+  it('never reuses a key (a repeated or taken key becomes a new one)', () => {
+    const out = RfqService.resolveChecklist([
+      { key: 'ITEM_1', section: T, label: 'A' },
+      { key: 'ITEM_1', section: T, label: 'B' },
+    ]);
+    expect(out.map((c) => c.key)).toEqual(['ITEM_1', 'ITEM_2']);
+  });
+
+  it('refuses an empty list, an empty item and the same item twice in a section', () => {
+    expect(() => RfqService.resolveChecklist([])).toThrow(BadRequestException);
+    expect(() => RfqService.resolveChecklist([{ section: T, label: '  ' }])).toThrow(/enter the item/);
+    expect(() => RfqService.resolveChecklist([{ section: T, label: 'Warranty' }, { section: T, label: 'warranty' }])).toThrow(/listed twice/);
+    expect(RfqService.resolveChecklist([{ section: T, label: 'Warranty' }, { section: C, label: 'Warranty' }])).toHaveLength(2);
+  });
+
+  it('the default checklist resolves unchanged', () => {
+    expect(RfqService.resolveChecklist(RFQ_DEFAULT_CHECKLIST).map((c) => c.key)).toEqual(RFQ_DEFAULT_CHECKLIST.map((c) => c.key));
+  });
+
+  it("issue / response use the RFQ's own checklist, in order — or the default one for an RFQ that never stored its own", () => {
+    const own = checklistTemplate({ checklist: [
+      { id: 'b', section: C, key: 'ITEM_1', label: 'Bank guarantee', sequence: 2 },
+      { id: 'a', section: T, key: 'DATASHEETS', label: 'Datasheets', sequence: 1 },
+    ] } as never);
+    expect(own.map((c) => c.key)).toEqual(['DATASHEETS', 'ITEM_1']);
+    expect(checklistTemplate({ checklist: [] } as never)).toHaveLength(RFQ_DEFAULT_CHECKLIST.length);
   });
 });

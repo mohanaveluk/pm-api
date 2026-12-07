@@ -3,7 +3,7 @@ import { Rfq } from './entities/rfq.entity';
 import { RfqDocument } from './entities/rfq-document.entity';
 import { RfqItem } from './entities/rfq-item.entity';
 import { RfqVendor } from './entities/rfq-vendor.entity';
-import { RfqBidStatus, RfqDocumentSection, RfqItemSource, RfqVendorStatus } from './enums/rfq.enums';
+import { RFQ_DEFAULT_CHECKLIST, RfqBidStatus, RfqChecklistSection, RfqDocumentSection, RfqItemSource, RfqVendorStatus } from './enums/rfq.enums';
 import {
   RfqAcknowledgementResponseDto, RfqDocumentResponseDto, RfqListItemDto, RfqPermissionsDto, RfqResponseDto,
   RfqRevisionRefDto, RfqVendorEntryDto, RfqVendorResponseDetailDto,
@@ -242,7 +242,7 @@ export function toResponse(
       id: i.id, lineNumber: i.lineNumber, source: i.source ?? RfqItemSource.MATERIAL_REQUISITION,
       requisitionId: i.requisitionId ?? null, mrNumber: i.mrNumber ?? null,
       requisitionItemId: i.requisitionItemId ?? null, materialId: i.materialId, itemCode: i.itemCode, description: i.description,
-      uom: i.uom ?? null, mrQuantity: i.mrQuantity ?? null, rfqQuantity: i.rfqQuantity,
+      uom: i.uom ?? null, mrQuantity: i.mrQuantity ?? null, rfqQuantity: i.rfqQuantity, materialListUrl: i.materialListUrl ?? null,
     })),
     documents: docs.filter((d) => !d.rfqVendorId && d.section !== RfqDocumentSection.VENDOR_QUALIFICATION
       && d.section !== RfqDocumentSection.ACKNOWLEDGEMENT)
@@ -251,10 +251,25 @@ export function toResponse(
       id: c.id, sequence: c.sequence, sourceComplianceId: c.sourceComplianceId ?? null,
       sourceRequisitionId: c.sourceRequisitionId ?? null, sourceMrNumber: c.sourceMrNumber ?? null, requirement: c.requirement,
     })),
+    checklistItems: checklistTemplate(r).map((c, i) => ({ id: c.id ?? '', section: c.section, key: c.key, label: c.label, sequence: i + 1 })),
     vendors: vendors.map(toVendorEntry),
     responses: vendors.map((v) => toResponseDetail(v, items, docs)),
     history: ctx.history,
     permissions: ctx.permissions,
     updatedBy: r.updatedBy ?? null,
   };
+}
+
+/**
+ * The RFQ's bid checklist in order: the items the buyer kept and added, or —
+ * for an RFQ that never stored its own (created before checklists could be
+ * edited) — the default checklist.
+ */
+export function checklistTemplate(
+  r: Pick<Rfq, 'checklist'>,
+): Array<{ id?: string; section: RfqChecklistSection; key: string; label: string }> {
+  const own = (r.checklist ?? []).slice().sort((a, b) => a.sequence - b.sequence);
+  return own.length
+    ? own.map((c) => ({ id: c.id, section: c.section, key: c.key, label: c.label }))
+    : RFQ_DEFAULT_CHECKLIST.map((c) => ({ ...c }));
 }

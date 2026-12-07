@@ -5,7 +5,7 @@ import {
   IsString, IsUUID, IsUrl, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
 } from 'class-validator';
 import {
-  RFQ_MAX_VENDORS, RFQ_NUMBER_PATTERN, RfqBidStatus, RfqDeviationCategory, RfqDocumentSection, RfqItemSource, RfqNdaScope, RfqStatus, RfqVendorStatus,
+  RFQ_CHECKLIST_MAX_ITEMS, RFQ_MAX_VENDORS, RFQ_NUMBER_PATTERN, RfqBidStatus, RfqChecklistSection, RfqDeviationCategory, RfqDocumentSection, RfqItemSource, RfqNdaScope, RfqStatus, RfqVendorStatus,
 } from '../enums/rfq.enums';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -81,6 +81,10 @@ export class RfqItemDto {
   @ApiProperty({ example: 10, description: 'Up to what the requisition line still has open' })
   @Type(() => Number) @IsNumber({ maxDecimalPlaces: 3 }) @Min(0.001)
   rfqQuantity: number;
+
+  @ApiPropertyOptional({ description: 'Uploaded material list line (source FILE_UPLOAD): the URL of the material list file it was read from' })
+  @IsOptional() @IsString() @MaxLength(1000)
+  materialListUrl?: string | null;
 }
 
 export class RfqComplianceDto {
@@ -95,6 +99,21 @@ export class RfqComplianceDto {
   @ApiPropertyOptional({ description: 'The material requisition compliance item it was brought in from' })
   @IsOptional() @IsUUID()
   sourceComplianceId?: string | null;
+}
+
+/** One item of the RFQ's bid checklist (what the vendor's offer must include). */
+export class RfqChecklistTemplateItemDto {
+  @ApiPropertyOptional({ example: 'DATASHEETS', description: 'Existing item key (keep it); omit for a new item' })
+  @IsOptional() @IsString() @Matches(/^[A-Z0-9_]{1,50}$/, { message: 'Invalid checklist key' })
+  key?: string;
+
+  @ApiProperty({ enum: RfqChecklistSection })
+  @IsEnum(RfqChecklistSection)
+  section: RfqChecklistSection;
+
+  @ApiProperty({ example: 'Test certificates' })
+  @IsString() @IsNotEmpty({ message: 'Enter the checklist item' }) @MaxLength(200)
+  label: string;
 }
 
 // ── Buyer: create / update ───────────────────────────────────────────
@@ -182,6 +201,13 @@ export class CreateRfqDto {
   @ApiPropertyOptional({ type: [RfqDocumentDto], description: "The buyer's documents (package sections only)" })
   @IsOptional() @IsArray() @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => RfqDocumentDto)
   documents?: RfqDocumentDto[];
+
+  @ApiPropertyOptional({
+    type: [RfqChecklistTemplateItemDto],
+    description: 'The complete bid checklist, in order (drafts only); replaces the stored one. Omitted on create: the default checklist.',
+  })
+  @IsOptional() @IsArray() @ArrayMaxSize(RFQ_CHECKLIST_MAX_ITEMS) @ValidateNested({ each: true }) @Type(() => RfqChecklistTemplateItemDto)
+  checklist?: RfqChecklistTemplateItemDto[];
 }
 
 export class UpdateRfqDto extends PartialType(CreateRfqDto) {}

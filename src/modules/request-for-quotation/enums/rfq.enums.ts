@@ -169,7 +169,13 @@ export enum RfqChecklistSection {
   COMMERCIAL = 'COMMERCIAL',
 }
 
-/** The checklist every RFQ starts with; the vendor ticks Yes / No (and says why for No). */
+/** Most checklist items one RFQ may carry. */
+export const RFQ_CHECKLIST_MAX_ITEMS = 100;
+
+/**
+ * The checklist every RFQ starts with; the buyer may add / remove items until
+ * the revision is issued. The vendor ticks Yes / No (and says why for No).
+ */
 export const RFQ_DEFAULT_CHECKLIST: ReadonlyArray<{ section: RfqChecklistSection; key: string; label: string }> = [
   { section: RfqChecklistSection.TECHNICAL, key: 'DATASHEETS', label: 'Datasheets' },
   { section: RfqChecklistSection.TECHNICAL, key: 'COMPLIANCE_MATRIX', label: 'Compliance matrix' },
