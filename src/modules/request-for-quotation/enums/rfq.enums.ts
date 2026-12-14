@@ -217,3 +217,18 @@ export const RFQ_DEFAULT_INSTRUCTIONS = [
   'Late submissions will not be accepted.',
   'Vendor shall confirm compliance with all specifications.',
 ].join('\n');
+
+/**
+ * Commercial Terms (RFQ-COM-001): entered by each VENDOR in its response, never
+ * by the buyer. Stored on rfq_vendors.commercialTerms. The first ten keys are the
+ * former buyer columns of rfqs (kept read-only for RFQs written before).
+ */
+export const VENDOR_COMMERCIAL_TERM_KEYS = [
+  'pricingFormat', 'incoterms', 'paymentTerms', 'taxesDuties', 'warranty', 'liquidatedDamages',
+  'performanceGuarantee', 'insuranceRequirements', 'packingMarking', 'commercialDocumentation', 'remarks',
+] as const;
+export type VendorCommercialTermKey = typeof VENDOR_COMMERCIAL_TERM_KEYS[number];
+export type VendorCommercialTerms = Partial<Record<VendorCommercialTermKey, string | null>>;
+/** The rfqs columns the buyer can no longer write. */
+export const BUYER_COMMERCIAL_TERM_COLUMNS = VENDOR_COMMERCIAL_TERM_KEYS.filter((k) => k !== 'remarks');
+export const BUYER_COMMERCIAL_TERMS_MESSAGE = 'Commercial Terms are entered by the vendors in their responses — the buyer cannot set them.';

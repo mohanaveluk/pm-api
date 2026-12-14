@@ -138,6 +138,7 @@ export function toResponseDetail(v: RfqVendor, items: RfqItem[], docs: RfqDocume
       .filter((d) => d.rfqVendorId === v.id && d.section === RfqDocumentSection.VENDOR_QUALIFICATION)
       .sort((a, b) => +new Date(a.uploadedAt) - +new Date(b.uploadedAt))
       .map(toDocument),
+    commercialTerms: v.commercialTerms ?? null,
   };
 }
 
@@ -172,6 +173,8 @@ export function toListItem(
     })),
     itemCount,
     vendorCount: vendors.length,
+    // Buyer list only (a vendor's list carries its own row, without the vendor loaded).
+    vendorNames: vendors.map((v) => v.vendor?.vendorName).filter((n): n is string => !!n),
     respondedCount: vendors.filter((v) => v.status === RfqVendorStatus.RESPONDED).length,
     myStatus: extra.myStatus ?? null,
     myRfqVendorId: extra.myRfqVendorId ?? null,

@@ -16,8 +16,9 @@ import { RfqVendorComplianceAnswer } from './entities/rfq-vendor-compliance-answ
 import { RfqVendorDeviation } from './entities/rfq-vendor-deviation.entity';
 import {
   PRICE_FREE_TYPES, RfqBidStatus, RfqDeviationCategory, RfqDocumentSection, RfqStatus, RfqVendorStatus,
+  VENDOR_COMMERCIAL_TERM_KEYS, VendorCommercialTerms,
 } from './enums/rfq.enums';
-import { RfqAcknowledgementDto, RfqDeviationDto, RfqDocumentDto, RfqVendorResponseDto } from './dto/rfq-request.dto';
+import { RfqAcknowledgementDto, RfqDeviationDto, RfqDocumentDto, RfqVendorCommercialTermsDto, RfqVendorResponseDto } from './dto/rfq-request.dto';
 import {
   RfqAcknowledgementFormDto, RfqResponseDto, RfqVendorDocumentDto, RfqVendorSummaryDto,
 } from './dto/rfq-response.dto';
@@ -234,6 +235,7 @@ export class RfqVendorResponseService {
     }
 
     const currency = dto.quotedCurrency !== undefined ? (dto.quotedCurrency || null) : own.quotedCurrency;
+    const commercialTerms = dto.commercialTerms !== undefined ? RfqVendorResponseService.commercialTerms(dto.commercialTerms) : undefined;
     if (dto.submit) {
       const all = rfq.items.map((i) => quotes.get(i.id));
       const missing: string[] = [];
@@ -280,6 +282,7 @@ export class RfqVendorResponseService {
 
       await manager.update(RfqVendor, { id: own.id }, {
         quotedCurrency: currency,
+        ...(commercialTerms !== undefined ? { commercialTerms } : {}),
         ...(dto.submit ? {
           status: RfqVendorStatus.RESPONDED, respondedAt: new Date(), respondedBy: actor.email,
           submissionCount: (own.submissionCount ?? 0) + 1,
@@ -381,10 +384,23 @@ export class RfqVendorResponseService {
     });
   }
 
+  /** The vendor's Commercial Terms, trimmed (blank → null); null when nothing is filled. */
+  static commercialTerms(dto: RfqVendorCommercialTermsDto): VendorCommercialTerms | null {
+    const out: VendorCommercialTerms = {};
+    for (const key of VENDOR_COMMERCIAL_TERM_KEYS) {
+      const value = (dto[key] ?? '').trim();
+      if (value) out[key] = value;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  /** Every Vendor Document needs its own title (RFQ-DOC-001). */
   private resolveVendorDocuments(docs: RfqDocumentDto[], section: RfqDocumentSection) {
-    return docs.map((d) => {
+    return docs.map((d, i) => {
       if (d.section !== section) throw new BadRequestException(`Documents of section ${d.section} cannot be saved here`);
-      return { ...d, documentName: d.documentName.trim() };
+      const documentName = (d.documentName ?? '').trim();
+      if (!documentName) throw new BadRequestException(`Enter a title for document ${i + 1}${d.fileName ? ` (${d.fileName})` : ''}`);
+      return { ...d, documentName };
     });
   }
 
@@ -393,8 +409,20 @@ export class RfqVendorResponseService {
     manager: EntityManager, rfq: Rfq, own: RfqVendor, docs: ReturnType<RfqVendorResponseService['resolveVendorDocuments']>,
     section: RfqDocumentSection, userEmail: string,
   ): Promise<void> {
-    await manager.delete(RfqDocument, { rfqId: rfq.id, rfqVendorId: own.id, section });
+    // Each document is its own record: a kept one keeps its upload date (only its title can change),
+    // a removed one is deleted, a new one is added — nothing already there is replaced.
+    const existing = await manager.find(RfqDocument, { where: { rfqId: rfq.id, rfqVendorId: own.id, section } });
+    const byUrl = new Map(existing.map((d) => [d.documentUrl, d]));
+    const keep = new Set(docs.map((d) => d.documentUrl));
+    const gone = existing.filter((d) => !keep.has(d.documentUrl)).map((d) => d.id);
+    if (gone.length) await manager.delete(RfqDocument, { id: In(gone) });
     for (const d of docs) {
+      const was = byUrl.get(d.documentUrl);
+      if (was) {
+        if (was.documentName !== d.documentName) await manager.update(RfqDocument, { id: was.id }, { documentName: d.documentName });
+        continue;
+      }
+      byUrl.set(d.documentUrl, d as unknown as RfqDocument);
       await manager.save(RfqDocument, manager.create(RfqDocument, {
         organizationId: rfq.organizationId, rfqId: rfq.id, rfqVendorId: own.id, section,
         documentName: d.documentName, documentUrl: d.documentUrl, fileName: d.fileName ?? null, mimeType: d.mimeType ?? null,

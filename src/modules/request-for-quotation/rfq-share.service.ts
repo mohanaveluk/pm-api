@@ -162,6 +162,7 @@ export class RfqShareService {
       otherCharges: [],
       optionalCharges: [],
       optionalChargesTotal: null,
+      commercialTerms: null,
       quotes: r.quotes.map((q) => ({ ...q, unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null })),
     };
   }

@@ -294,6 +294,21 @@ export class RfqDeviationDto {
   justification?: string | null;
 }
 
+/** The vendor's Commercial Terms (RFQ-COM-001). Blank clears a field. */
+export class RfqVendorCommercialTermsDto {
+  @ApiPropertyOptional() @OptionalText() pricingFormat?: string | null;
+  @ApiPropertyOptional() @OptionalText() incoterms?: string | null;
+  @ApiPropertyOptional() @OptionalText() paymentTerms?: string | null;
+  @ApiPropertyOptional() @OptionalText() taxesDuties?: string | null;
+  @ApiPropertyOptional() @OptionalText() warranty?: string | null;
+  @ApiPropertyOptional() @OptionalText() liquidatedDamages?: string | null;
+  @ApiPropertyOptional() @OptionalText() performanceGuarantee?: string | null;
+  @ApiPropertyOptional() @OptionalText() insuranceRequirements?: string | null;
+  @ApiPropertyOptional() @OptionalText() packingMarking?: string | null;
+  @ApiPropertyOptional() @OptionalText() commercialDocumentation?: string | null;
+  @ApiPropertyOptional({ description: 'Commercial remarks or clarifications' }) @OptionalText() remarks?: string | null;
+}
+
 export class RfqVendorResponseDto {
   @ApiPropertyOptional({ nullable: true, example: 'EUR' })
   @IsOptional() @Matches(/^[A-Za-z]{3}$/, { message: 'quotedCurrency must be a 3-letter currency code' })
@@ -327,6 +342,10 @@ export class RfqVendorResponseDto {
   @ApiPropertyOptional({ type: [RfqDocumentDto], description: 'Qualification documents (section VENDOR_QUALIFICATION). Every active Vendor Master document is always included.' })
   @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => RfqDocumentDto)
   qualificationDocuments?: RfqDocumentDto[];
+
+  @ApiPropertyOptional({ type: RfqVendorCommercialTermsDto, description: 'Commercial Terms (replaces what was saved)' })
+  @IsOptional() @ValidateNested() @Type(() => RfqVendorCommercialTermsDto)
+  commercialTerms?: RfqVendorCommercialTermsDto;
 
   @ApiPropertyOptional({ default: false, description: 'true submits the response (vendor status RESPONDED; the buyer is emailed); it can still be revised' })
   @IsOptional() @IsBoolean()

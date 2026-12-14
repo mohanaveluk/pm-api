@@ -3,6 +3,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, DataSource, EntityManager, In, IsNull, Not, QueryRunner, Repository } from 'typeorm';
+import { DocumentNumberService, DocumentNumberType } from 'src/common/services/document-number.service';
 import { v4 as uuidv4 } from 'uuid';
 import { MasterCodeService, MasterSequenceKey } from 'src/common/services/master-code.service';
 import { CloudStorageService } from 'src/common/services/cloud-storage.service';
@@ -39,7 +40,7 @@ import { RfqVendorDeviation } from './entities/rfq-vendor-deviation.entity';
 import {
   BUYER_DOCUMENT_SECTIONS, RFQ_COMPLIANCE_EDITABLE_STATUSES, RFQ_DEFAULT_CHECKLIST, RFQ_DEFAULT_CONTENT,
   RFQ_DEFAULT_INSTRUCTIONS, RFQ_DEFAULT_SUBJECT, RFQ_READER_ROLES, RFQ_RELEASED_STATUSES, RFQ_STATUS_TRANSITIONS,
-  AVAILABLE_ITEM_SOURCES, RFQ_NUMBER_DIGITS, PURCHASE_ORDER_SOURCE_MESSAGE, RfqNdaScope as RfqTypeOfBid,
+  AVAILABLE_ITEM_SOURCES, PURCHASE_ORDER_SOURCE_MESSAGE, BUYER_COMMERCIAL_TERM_COLUMNS, BUYER_COMMERCIAL_TERMS_MESSAGE, RfqNdaScope as RfqTypeOfBid,
   RFQ_NUMBER_PATTERN, RFQ_RESERVING_STATUSES, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqItemSource, RfqStatus, RfqVendorStatus,
   RfqNdaScope, SEALED_BID_TYPES, SEALED_BID_TYPE_MESSAGE,
 } from './enums/rfq.enums';
@@ -75,14 +76,12 @@ const TEXT_FIELDS = [
   'scopeDescription', 'scopeQuantityNotes', 'deliveryLocation', 'deliverySchedule',
   'materialGradeStandards', 'designConditions', 'dimensionalRequirements', 'applicableCodes',
   'qualityRequirements', 'regulatoryCompliance', 'inspectionTesting', 'documentationRequirements',
-  'pricingFormat', 'incoterms', 'paymentTerms', 'taxesDuties', 'warranty', 'liquidatedDamages',
-  'performanceGuarantee', 'insuranceRequirements', 'packingMarking', 'commercialDocumentation',
   'additionalQualificationRequirements',
 ] as const;
 
 /** Columns a new revision copies from the one it is made from. */
 const COPIED_COLUMNS = [
-  ...TEXT_FIELDS, 'organizationId', 'code', 'rfqNumber', 'projectId', 'clientId', 'contactName', 'contactEmail',
+  ...TEXT_FIELDS, ...BUYER_COMMERCIAL_TERM_COLUMNS, 'organizationId', 'code', 'rfqNumber', 'projectId', 'clientId', 'contactName', 'contactEmail',
   'contactPhone', 'bidClosingDate', 'sealedBid', 'ndaScope', 'materialSource', 'trackingId', 'masterId',
 ] as const;
 
@@ -146,6 +145,9 @@ export class RfqService implements OnModuleInit {
     @Optional() private readonly projectAccess?: UserProjectAccessService,
     @Optional() private readonly materialLink?: RfqMaterialLinkService,
   ) {}
+
+  /** RFQ02-0000001 numbers (shared with Material Requisitions and Purchase Orders). */
+  private get documentNumbers(): DocumentNumberService { return new DocumentNumberService(this.masterCodeService); }
 
   /** RFQ steps concern the buyer who created it (the actor is excluded by the notifier). */
   onModuleInit(): void {
@@ -400,6 +402,8 @@ export class RfqService implements OnModuleInit {
       .leftJoinAndSelect('rfq.client', 'cli')
       .leftJoinAndSelect('rfq.requisitions', 'req')
       .leftJoinAndSelect('rfq.vendors', 'rv')
+      .leftJoin('rv.vendor', 'rvv')
+      .addSelect(['rvv.id', 'rvv.vendorName'])
       .loadRelationCountAndMap('rfq.itemCount', 'rfq.items')
       .where('rfq.organizationId = :organizationId', { organizationId })
       .andWhere('rfq.isDeleted = :no', { no: false })
@@ -583,13 +587,21 @@ export class RfqService implements OnModuleInit {
   }
 
   /** The prices of the given vendors removed (totals, line prices, other and optional charges); every vendor when no set is given. */
+  /** Commercial Terms belong to the vendors (RFQ-COM-001): a buyer request carrying one is refused, not silently dropped. */
+  static assertNoBuyerCommercialTerms(dto: Partial<CreateRfqDto>): void {
+    const sent = BUYER_COMMERCIAL_TERM_COLUMNS.filter((k) => blank((dto as Record<string, string | null | undefined>)[k]) !== null);
+    if (sent.length) throw new BadRequestException(BUYER_COMMERCIAL_TERMS_MESSAGE);
+  }
+
   static withoutVendorPrices(r: RfqResponseDto, only?: Set<string>): RfqResponseDto {
     const hide = (id: string) => !only || only.has(id);
     return {
       ...r,
       vendors: r.vendors.map((v) => (hide(v.id) ? { ...v, quotedTotal: null, quotedTotalUsd: null } : v)),
       responses: r.responses.map((x) => !hide(x.id) ? x : ({
+        // Commercial Terms are part of the commercial offer: sealed with the prices.
         ...x, quotedCurrency: null, quotedTotal: null, quotedTotalUsd: null, otherCharges: [], optionalCharges: [], optionalChargesTotal: null,
+        commercialTerms: null,
         quotes: x.quotes.map((q) => ({ ...q, unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null })),
       })),
     };
@@ -631,6 +643,7 @@ export class RfqService implements OnModuleInit {
 
   async create(organizationId: string, dto: CreateRfqDto, actor: RfqActor): Promise<RfqResponseDto> {
     this.access.assertBuyer(actor);
+    RfqService.assertNoBuyerCommercialTerms(dto);
     const project = await this.assertProject(organizationId, dto.projectId, actor);
     const clientId = dto.clientId !== undefined ? dto.clientId : project.clientId;
     if (clientId) await this.assertClient(organizationId, clientId);
@@ -714,6 +727,7 @@ export class RfqService implements OnModuleInit {
    */
   async update(organizationId: string, id: string, dto: UpdateRfqDto, actor: RfqActor): Promise<RfqResponseDto> {
     this.access.assertBuyer(actor);
+    RfqService.assertNoBuyerCommercialTerms(dto);
     const rfq = await this.loadOrThrow(organizationId, id, { requisitions: true, compliances: true });
     this.assertLatest(rfq);
     const draft = rfq.status === RfqStatus.DRAFT;
@@ -1249,105 +1263,22 @@ export class RfqService implements OnModuleInit {
     if (!AVAILABLE_ITEM_SOURCES.includes(source)) throw new BadRequestException(PURCHASE_ORDER_SOURCE_MESSAGE);
   }
 
-  // ── RFQ numbers: project prefix + 7-digit sequence per project ──
-
-  /** "ANT" for "Anthur Pharma": the first three letters / digits of the project name, upper case. */
-  static rfqNumberPrefix(projectName: string | null | undefined): string {
-    return RfqService.prefixCandidates(projectName)[0];
-  }
-
-  /**
-   * Prefixes to try for a project, best first: the first three characters of
-   * the name ("ONGC South Field Development" → ONG), the initials of its words
-   * (OSF), the first two characters with the initial of a later word (ONS, ONF,
-   * OND), the first character with two of a later word (OSO, OFI, ODE), then
-   * the first two characters with any letter / digit.
-   */
-  static prefixCandidates(projectName: string | null | undefined): string[] {
-    const words = (projectName ?? '').normalize('NFKD').toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
-    const clean = words.join('');
-    if (!clean) return ['RFQ', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map((c) => `RF${c}`)];
-    const head = clean.slice(0, 3).padEnd(3, 'X');
-    const out: string[] = [head];
-    const later = words.slice(1);
-    if (words.length >= 3) out.push(words.slice(0, 3).map((w) => w[0]).join(''));
-    for (const w of later) out.push(clean.slice(0, 2).padEnd(2, 'X') + w[0]);
-    for (const w of later) if (w.length >= 2) out.push(clean[0] + w.slice(0, 2));
-    for (const c of clean.slice(3)) out.push(clean.slice(0, 2).padEnd(2, 'X') + c);
-    for (const c of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') out.push(clean.slice(0, 2).padEnd(2, 'X') + c);
-    for (const a of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') for (const b of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') out.push(clean[0] + a + b);
-    return [...new Set(out)];
-  }
-
-  private static rfqNumberKey(projectId: string): string { return `RFQ_NO:${projectId}`; }
-
-  /**
-   * The project's document prefix. A stored one is kept for good. Otherwise the
-   * first candidate no other project of the organization uses — neither as its
-   * stored prefix nor in its RFQ numbers (numbers of projects created before
-   * prefixes were stored). With `assign` it is saved on the project (inside the
-   * create transaction; the unique index settles a race between two projects).
-   */
-  private async projectPrefix(manager: EntityManager, organizationId: string, projectId: string, assign: boolean): Promise<string> {
-    const project = await manager.findOne(Project, { where: { id: projectId, organizationId }, select: { id: true, projectName: true, documentPrefix: true } });
-    if (!project) throw new NotFoundException('Project not found');
-    if (project.documentPrefix) return project.documentPrefix;
-    const stored = await manager.find(Project, {
-      where: { organizationId, id: Not(projectId) }, select: { id: true, documentPrefix: true },
-    });
-    const takenByStored = new Set(stored.map((p) => p.documentPrefix).filter((p): p is string => !!p));
-    for (const candidate of RfqService.prefixCandidates(project.projectName)) {
-      if (takenByStored.has(candidate)) continue;
-      if (await this.prefixUsedByOtherProject(manager, organizationId, projectId, candidate)) continue;
-      if (!assign) return candidate;
-      try {
-        const saved = await manager.update(Project, { id: projectId, documentPrefix: IsNull() }, { documentPrefix: candidate });
-        if (saved.affected) return candidate;
-        // Assigned meanwhile by a parallel request.
-        const now = await manager.findOne(Project, { where: { id: projectId }, select: { id: true, documentPrefix: true } });
-        if (now?.documentPrefix) return now.documentPrefix;
-      } catch (err) {
-        if ((err as { code?: string })?.code !== 'ER_DUP_ENTRY') throw err;
-        // Another project took it in the same moment: try the next one.
-      }
-    }
-    throw new ConflictException('Could not find a free RFQ number prefix for the project — type the RFQ number');
-  }
-
-  /** Another project has an RFQ numbered <prefix><7 digits> (this project does not). */
-  private async prefixUsedByOtherProject(manager: EntityManager, organizationId: string, projectId: string, prefix: string): Promise<boolean> {
-    const pattern = `^${prefix}[0-9]{${RFQ_NUMBER_DIGITS}}$`;
-    const [row]: Array<{ mine: number | string | null; others: number | string | null }> = await manager.query(
-      'SELECT SUM(projectId = ?) AS mine, SUM(projectId <> ?) AS others FROM rfqs WHERE organizationId = ? AND is_deleted = 0 AND rfqNumber REGEXP ?',
-      [projectId, projectId, organizationId, pattern],
-    );
-    const mine = Number(row?.mine ?? 0) > 0;
-    const others = Number(row?.others ?? 0) > 0;
-    return others && !mine;
-  }
+  // ── RFQ numbers: RFQ + last 2 digits of the project code + 7 digits (RFQ02-0000001) ──
 
   /** What the next generated number will be (display only — not reserved). */
   private async previewRfqNumber(organizationId: string, projectId: string): Promise<string> {
-    const prefix = await this.projectPrefix(this.dataSource.manager, organizationId, projectId, false);
-    const seq = await this.masterCodeService.previewCode(organizationId, RfqService.rfqNumberKey(projectId), RFQ_NUMBER_DIGITS);
-    return prefix + seq;
+    return this.documentNumbers.preview(this.dataSource.manager, organizationId, projectId, DocumentNumberType.RFQ);
   }
 
   /**
-   * The project's next RFQ number, inside the create transaction (the counter
-   * row is locked, so two buyers never get the same number). A number already
-   * taken — typed by hand — is skipped.
+   * The next RFQ number, inside the create transaction (the counter row is
+   * locked, so two buyers never get the same number). A number already taken —
+   * typed by hand — is skipped.
    */
   private async nextRfqNumber(queryRunner: QueryRunner, organizationId: string, projectId: string): Promise<string> {
-    const prefix = await this.projectPrefix(queryRunner.manager, organizationId, projectId, true);
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const seq = await this.masterCodeService.generateCode(queryRunner, organizationId, RfqService.rfqNumberKey(projectId), RFQ_NUMBER_DIGITS);
-      const candidate = prefix + seq;
-      const used = await queryRunner.manager.count(RfqMaster, { where: { organizationId, rfqNumber: candidate, isDeleted: false } })
-        + await queryRunner.manager.count(Rfq, { where: { organizationId, rfqNumber: candidate, isDeleted: false } });
-      if (!used) return candidate;
-    }
-    throw new ConflictException('Could not find a free RFQ number — type one');
+    return this.documentNumbers.next(queryRunner, organizationId, projectId, DocumentNumberType.RFQ, async (candidate) =>
+      (await queryRunner.manager.count(RfqMaster, { where: { organizationId, rfqNumber: candidate, isDeleted: false } })
+        + await queryRunner.manager.count(Rfq, { where: { organizationId, rfqNumber: candidate, isDeleted: false } })) > 0);
   }
 
   /** Sealed Bid only with a priced type of bid (Commercial, Technical and Commercial). */

@@ -161,8 +161,10 @@ export class RfqVendorResponseDetailDto extends RfqVendorEntryDto {
   @ApiProperty({ type: [RfqChecklistItemResponseDto] }) checklist: RfqChecklistItemResponseDto[];
   @ApiProperty({ type: [RfqComplianceAnswerResponseDto] }) complianceAnswers: RfqComplianceAnswerResponseDto[];
   @ApiProperty({ type: [RfqDeviationResponseDto] }) deviations: RfqDeviationResponseDto[];
-  @ApiProperty({ type: [RfqDocumentResponseDto], description: 'Qualification documents the vendor submitted' })
+  @ApiProperty({ type: [RfqDocumentResponseDto], description: 'Vendor Documents the vendor submitted (section VENDOR_QUALIFICATION), each with its own title' })
   qualificationDocuments: RfqDocumentResponseDto[];
+  @ApiPropertyOptional({ type: Object, nullable: true, description: 'Commercial Terms the vendor entered; null while a sealed bid is unopened' })
+  commercialTerms: Record<string, string | null> | null;
 }
 
 /** What the signed-in user may do on this revision right now. */
@@ -206,6 +208,7 @@ export class RfqListItemDto {
   @ApiProperty({ type: [RfqRequisitionRefDto] }) requisitions: RfqRequisitionRefDto[];
   @ApiProperty() itemCount: number;
   @ApiProperty() vendorCount: number;
+  @ApiProperty({ type: [String], description: "Names of the invited vendors (buyer list)" }) vendorNames: string[];
   @ApiProperty({ description: 'Vendors that submitted their response' }) respondedCount: number;
   @ApiPropertyOptional({ enum: RfqVendorStatus, description: "Vendor list: the signed-in vendor's own status" }) myStatus: RfqVendorStatus | null;
   @ApiPropertyOptional({ description: "Vendor list: the signed-in vendor's rfq_vendors row" }) myRfqVendorId: string | null;
