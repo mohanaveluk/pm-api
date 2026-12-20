@@ -187,12 +187,12 @@ describe('MaterialRequisitionService', () => {
   // ── Create ───────────────────────────────────────────────────────
 
   describe('create', () => {
-    it('generates 0001 for the first requisition and uses it as the MR number', async () => {
+    it('generates code 0001 and an MR number of MR + project code + 7 digits', async () => {
       await service.create(ORG_A, base(), ACTOR);
       const row = harness.saved['MaterialRequisition'][0];
 
       expect(row.code).toBe('0001');
-      expect(row.mrNumber).toBe('0001');
+      expect(row.mrNumber).toMatch(/^MR\d{2}-\d{7}$/);
     });
 
     it('uses the MATERIAL_REQUISITION sequence key', async () => {
@@ -248,13 +248,13 @@ describe('MaterialRequisitionService', () => {
       expect(harness.saved['MaterialRequisitionDeviation']).toBeUndefined();
     });
 
-    it('stores a supplied MR number instead of the code, and a blank one falls back to the code', async () => {
+    it('stores a supplied MR number instead of the code, and a blank one is generated', async () => {
       await service.create(ORG_A, base({ mrNumber: ' MR-2026-0001 ' }), ACTOR);
       expect(harness.saved['MaterialRequisition'][0].mrNumber).toBe('MR-2026-0001');
 
       await build(0);
       await service.create(ORG_A, base({ mrNumber: '   ' }), ACTOR);
-      expect(harness.saved['MaterialRequisition'][0].mrNumber).toBe('0001');
+      expect(harness.saved['MaterialRequisition'][0].mrNumber).toMatch(/^MR\d{2}-\d{7}$/);
     });
 
     it('rejects an MR number that is already in use', async () => {

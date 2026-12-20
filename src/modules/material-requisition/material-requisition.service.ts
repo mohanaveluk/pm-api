@@ -7,6 +7,7 @@ import { Readable } from 'stream';
 import { v4 as uuidv4 } from 'uuid';
 import * as ExcelJS from 'exceljs';
 import { MasterCodeService, MasterSequenceKey } from 'src/common/services/master-code.service';
+import { DocumentNumberService, DocumentNumberType } from 'src/common/services/document-number.service';
 import { CloudStorageService } from 'src/common/services/cloud-storage.service';
 import { CustomLoggerService } from '../logger/custom-logger.service';
 import { UserProjectAccessService } from '../user-project-mapping/user-project-access.service';
@@ -128,11 +129,11 @@ export class MaterialRequisitionService {
       organizationId,
       MasterSequenceKey.MATERIAL_REQUISITION,
       async (code, queryRunner) => {
-        const number = mrNumber ?? code;
-        const taken = await queryRunner.manager.count(MaterialRequisition, {
-          where: { organizationId, mrNumber: number },
-        });
-        if (taken > 0) {
+        // Typed by hand (checked for uniqueness) or generated: MR + last 2 digits of the project code + 7 digits.
+        const isTaken = async (n: string) => (await queryRunner.manager.count(MaterialRequisition, { where: { organizationId, mrNumber: n } })) > 0;
+        const number = mrNumber ?? await new DocumentNumberService(this.masterCodeService)
+          .next(queryRunner, organizationId, dto.projectId, DocumentNumberType.MATERIAL_REQUISITION, isTaken);
+        if (mrNumber && await isTaken(mrNumber)) {
           throw new ConflictException(`Material requisition number '${number}' is already in use`);
         }
 
@@ -414,7 +415,8 @@ export class MaterialRequisitionService {
     }
 
     if (dto.mrNumber !== undefined) {
-      const number = dto.mrNumber?.trim() || mr.code;
+      // Cleared: the requisition keeps the number it has.
+      const number = dto.mrNumber?.trim() || mr.mrNumber;
       if (number !== mr.mrNumber) {
         const taken = await this.mrRepo.count({ where: { organizationId, mrNumber: number } });
         if (taken > 0) throw new ConflictException(`Material requisition number '${number}' is already in use`);

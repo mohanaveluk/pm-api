@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import { RfqService } from './rfq.service';
 import { buildMaterialListTemplate, parseMaterialList } from './rfq-material-list.parser';
@@ -21,98 +21,25 @@ async function xlsx(rows: unknown[][], name = 'list.xlsx'): Promise<Express.Mult
   return { originalname: name, buffer, size: buffer.length, mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } as any;
 }
 
-describe('RFQ numbers: project prefix + 7 digits', () => {
-  it('takes the first three letters / digits of the project name, upper case', () => {
-    expect(RfqService.rfqNumberPrefix('Anthur Pharma')).toBe('ANT');
-    expect(RfqService.rfqNumberPrefix('  a-1 Tower')).toBe('A1T');
-    expect(RfqService.rfqNumberPrefix('Ré Plant')).toBe('REP');
-    expect(RfqService.rfqNumberPrefix('Zo')).toBe('ZOX');
-    expect(RfqService.rfqNumberPrefix('***')).toBe('RFQ');
-  });
-
-  it('numbers per project from 0000001 and skips a number already in use', async () => {
+describe('RFQ numbers: RFQ + project code + 7 digits', () => {
+  it('generates RFQ02-… for the project and skips a number typed by hand on an RFQ', async () => {
     let seq = 0;
     const generateCode = jest.fn(async (_qr: unknown, _org: string, key: string, width: number) => {
-      expect(key).toBe(`RFQ_NO:${PROJECT}`);
+      expect(key).toBe('RFQ_NO:02');
       return String(++seq).padStart(width, '0');
     });
-    const svc = bareService({ masterCodeService: { generateCode }, projectPrefix: jest.fn(async () => 'ANT') });
-    // ANT0000001 was typed by hand on another RFQ; ANT0000002 is free.
-    const count = jest.fn(async (_entity: unknown, opts: any) => (opts.where.rfqNumber === 'ANT0000001' ? 1 : 0));
-    const qr: any = { manager: { count } };
-    await expect(svc.nextRfqNumber(qr, ORG, PROJECT)).resolves.toBe('ANT0000002');
-    expect(svc.projectPrefix).toHaveBeenCalledWith(qr.manager, ORG, PROJECT, true);
+    const svc = bareService({ masterCodeService: { generateCode } });
+    const count = jest.fn(async (_entity: unknown, opts: any) => (opts.where.rfqNumber === 'RFQ02-0000001' ? 1 : 0));
+    const qr: any = { manager: { count, findOne: jest.fn(async () => ({ id: PROJECT, code: '0002' })) } };
+    await expect(svc.nextRfqNumber(qr, ORG, PROJECT)).resolves.toBe('RFQ02-0000002');
     expect(generateCode).toHaveBeenCalledTimes(2);
   });
 
-  it('gives up after many taken numbers (asks the user to type one)', async () => {
-    const svc = bareService({ masterCodeService: { generateCode: jest.fn(async () => '0000001') }, projectPrefix: jest.fn(async () => 'ANT') });
-    const qr: any = { manager: { count: jest.fn(async () => 1) } };
-    await expect(svc.nextRfqNumber(qr, ORG, PROJECT)).rejects.toBeInstanceOf(ConflictException);
-  });
-
-  it('previews the next number of the active project (without assigning the prefix)', async () => {
+  it('previews the next number of the active project', async () => {
     const previewCode = jest.fn().mockResolvedValue('0000005');
-    const svc = bareService({ masterCodeService: { previewCode }, dataSource: { manager: {} }, projectPrefix: jest.fn(async () => 'ROC') });
-    await expect(svc.previewRfqNumber(ORG, PROJECT)).resolves.toBe('ROC0000005');
-    expect(svc.projectPrefix).toHaveBeenCalledWith({}, ORG, PROJECT, false);
-    expect(previewCode).toHaveBeenCalledWith(ORG, `RFQ_NO:${PROJECT}`, 7);
-  });
-});
-
-describe('RFQ number prefix: unique per project', () => {
-  const OTHER = '33333333-3333-3333-3333-333333333333';
-  it('offers the first three characters, then the initials, then the first two with a later word', () => {
-    const c = RfqService.prefixCandidates('ONGC South Field Development');
-    expect(c.slice(0, 5)).toEqual(['ONG', 'OSF', 'ONS', 'ONF', 'OND']);
-    expect(new Set(c).size).toBe(c.length);
-    expect(c.every((p) => /^[A-Z0-9]{3}$/.test(p))).toBe(true);
-    expect(RfqService.prefixCandidates('Anthur Pharma').slice(0, 2)).toEqual(['ANT', 'ANP']);
-  });
-
-  /** A manager over two projects: ONGC North (with its RFQs) and the project being numbered. */
-  function manager(opts: { mine: Record<string, unknown>; others?: Array<{ id: string; documentPrefix: string | null }>; numbersOf?: Record<string, string[]>; dupOnce?: string }) {
-    const project: any = { id: PROJECT, projectName: 'ONGC South Field Development', documentPrefix: null, ...opts.mine };
-    let dup = opts.dupOnce;
-    return {
-      project,
-      findOne: jest.fn(async () => project),
-      find: jest.fn(async () => opts.others ?? []),
-      update: jest.fn(async (_e: unknown, _w: unknown, patch: any) => {
-        if (dup && patch.documentPrefix === dup) { dup = undefined; throw Object.assign(new Error('dup'), { code: 'ER_DUP_ENTRY' }); }
-        project.documentPrefix = patch.documentPrefix;
-        return { affected: 1 };
-      }),
-      query: jest.fn(async (_sql: string, [projectId, , , pattern]: string[]) => {
-        const prefix = pattern.slice(1, 4);
-        const owners = Object.entries(opts.numbersOf ?? {}).filter(([, nums]) => nums.some((n) => n.startsWith(prefix))).map(([p]) => p);
-        return [{ mine: owners.includes(projectId) ? 1 : 0, others: owners.some((p) => p !== projectId) ? 1 : 0 }];
-      }),
-    };
-  }
-
-  it('a second "ONGC …" project does not reuse ONG (taken by the first project\'s RFQs) and keeps the one it gets', async () => {
-    const svc = bareService();
-    const m = manager({ mine: {}, numbersOf: { [OTHER]: ['ONG0000001'] } });
-    await expect(svc.projectPrefix(m, ORG, PROJECT, false)).resolves.toBe('OSF');
-    expect(m.update).not.toHaveBeenCalled(); // a preview assigns nothing
-    await expect(svc.projectPrefix(m, ORG, PROJECT, true)).resolves.toBe('OSF');
-    expect(m.project.documentPrefix).toBe('OSF');
-    await expect(svc.projectPrefix(m, ORG, PROJECT, true)).resolves.toBe('OSF');
-  });
-
-  it('skips prefixes stored on other projects; the first project keeps ONG for its own RFQs', async () => {
-    const svc = bareService();
-    const stored = manager({ mine: {}, others: [{ id: OTHER, documentPrefix: 'ONG' }, { id: 'x', documentPrefix: 'OSF' }] });
-    await expect(svc.projectPrefix(stored, ORG, PROJECT, true)).resolves.toBe('ONS');
-    const first = manager({ mine: { projectName: 'ONGC North Field Development' }, numbersOf: { [PROJECT]: ['ONG0000001'] } });
-    await expect(svc.projectPrefix(first, ORG, PROJECT, true)).resolves.toBe('ONG');
-  });
-
-  it('when two projects take the same prefix at once, the unique index decides and the loser takes the next one', async () => {
-    const svc = bareService();
-    const m = manager({ mine: {}, dupOnce: 'ONG' });
-    await expect(svc.projectPrefix(m, ORG, PROJECT, true)).resolves.toBe('OSF');
+    const svc = bareService({ masterCodeService: { previewCode }, dataSource: { manager: { findOne: jest.fn(async () => ({ id: PROJECT, code: '0014' })) } } });
+    await expect(svc.previewRfqNumber(ORG, PROJECT)).resolves.toBe('RFQ14-0000005');
+    expect(previewCode).toHaveBeenCalledWith(ORG, 'RFQ_NO:14', 7);
   });
 });
 

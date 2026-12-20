@@ -109,6 +109,9 @@ const COMMERCIAL: Array<[keyof RfqResponseDto, string]> = [
   ['commercialDocumentation', 'Documentation'],
 ];
 
+/** The vendor's Commercial Terms: the same fields plus its remarks. */
+const VENDOR_COMMERCIAL: Array<[string, string]> = [...COMMERCIAL.map(([k, l]) => [String(k), l] as [string, string]), ['remarks', 'Remarks']];
+
 const dash = (v: unknown): string => (v === null || v === undefined || v === '' ? '—' : String(v));
 const num = (v: number | null | undefined, digits = 2): string =>
   v == null ? '—' : new Intl.NumberFormat('en-US', { minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, 4) }).format(v);
@@ -303,8 +306,9 @@ export class RfqPdfService {
       ...textBlocks(rfq, SCOPE),
       heading(++n, 'Technical Specifications'),
       ...textBlocks(rfq, TECHNICAL),
-      heading(++n, 'Commercial Terms'),
-      ...textBlocks(rfq, COMMERCIAL),
+      // Commercial Terms are the vendor's (RFQ-COM-001) and print with its response; an RFQ written
+      // before then may still carry the buyer's terms.
+      ...(COMMERCIAL.some(([k]) => rfq[k]) ? [heading(++n, 'Commercial Terms'), ...textBlocks(rfq, COMMERCIAL)] : []),
 
       // ── 6. Items ──
       heading(++n, 'Price Schedule — Items'),
@@ -466,14 +470,23 @@ export class RfqPdfService {
         unbreakable: true,
       },
 
-      { text: `Qualification Documents — ${r.vendorName}`, style: 'h3', pageBreak: 'before', pageOrientation: 'portrait' },
-      grid([22, '*', 150, 90], ['#', 'Document', 'File', 'Source'],
+      { text: `Commercial Terms — ${r.vendorName}`, style: 'h3', pageBreak: 'before', pageOrientation: 'portrait' },
+      ...(r.commercialTerms
+        ? VENDOR_COMMERCIAL.filter(([k]) => r.commercialTerms![k]).map(([k, label]) => ({
+          stack: [{ text: label, style: 'label', margin: [0, 0, 0, 2] }, { text: r.commercialTerms![k]!, margin: [0, 0, 0, 8] }],
+          unbreakable: true,
+        }) as Content)
+        : [{ text: 'No commercial terms entered.', italics: true, color: COLOR.muted, margin: [0, 0, 0, 10] } as Content]),
+
+      { text: `Vendor Documents — ${r.vendorName}`, style: 'h3', margin: [0, 10, 0, 6] },
+      grid([22, '*', 130, 80, 70], ['#', 'Document Title', 'File', 'Uploaded', 'Source'],
         r.qualificationDocuments.map((d, i) => [
           { text: String(i + 1), alignment: 'center' },
           { text: d.documentName, link: d.documentUrl, color: COLOR.primary, decoration: 'underline' },
           { text: dash(d.fileName) },
+          { text: d.uploadedAt ? new Date(d.uploadedAt).toISOString().slice(0, 16).replace('T', ' ') : '—' },
           { text: d.vendorDocumentId ? 'Vendor Master' : 'Uploaded' },
-        ]), 'No qualification documents.'),
+        ]), 'No vendor documents.'),
     ];
 
     for (const [section, title] of [['TECHNICAL', 'Checklist — Technical offer must include'], ['COMMERCIAL', 'Checklist — Commercial offer must include']] as const) {
