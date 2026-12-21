@@ -59,8 +59,47 @@ describe('Vendor Documents (RFQ-DOC-001)', () => {
       RfqDocumentSection.VENDOR_QUALIFICATION, 'v@x.test');
     expect(manager.delete).toHaveBeenCalledTimes(1);
     expect(manager.delete.mock.calls[0][1]).toEqual({ id: expect.objectContaining({ _value: ['d2'] }) });
-    expect(manager.update).toHaveBeenCalledWith(RfqDocument, { id: 'd1' }, { documentName: 'Technical Capability Statement' });
+    expect(manager.update).toHaveBeenCalledWith(RfqDocument, { id: 'd1' }, { documentName: 'Technical Capability Statement', shortDescription: null });
     expect(manager.save).toHaveBeenCalledTimes(1);
     expect(manager.save.mock.calls[0][1]).toMatchObject({ documentUrl: 'u/reg.pdf', documentName: 'Company Registration Certificate', rfqVendorId: 'rv' });
+  });
+});
+
+describe('Additional Terms', () => {
+  it('keeps them in order, trimmed; both parts are required; at most 100', () => {
+    expect(RfqVendorResponseService.additionalTerms([{ label: ' Delivery Terms ', terms: ' Within 30 days. ' }]))
+      .toEqual([{ label: 'Delivery Terms', terms: 'Within 30 days.' }]);
+    expect(RfqVendorResponseService.additionalTerms([])).toBeNull();
+    expect(() => RfqVendorResponseService.additionalTerms([{ label: 'x', terms: ' ' }])).toThrow(/Additional term 1/);
+    const many = Array.from({ length: 101 }, () => ({ label: 'a', terms: 'b' }));
+    expect(() => RfqVendorResponseService.additionalTerms(many)).toThrow('You can add a maximum of 100 additional terms.');
+  });
+});
+
+describe('Vendor Technical Documents', () => {
+  it('the short description is optional (the file name stands in for the name)', () => {
+    const svc = bare(RfqVendorResponseService);
+    const tech = (shortDescription: string | null) => ({
+      section: RfqDocumentSection.VENDOR_TECHNICAL, documentName: '', documentUrl: 'u/ga.pdf', fileName: 'ga.pdf', shortDescription,
+    } as any);
+    const [a, b] = svc.resolveVendorDocuments([tech(null), tech(' GA drawing ')], RfqDocumentSection.VENDOR_TECHNICAL);
+    expect(a).toMatchObject({ documentName: 'ga.pdf', shortDescription: null });
+    expect(b).toMatchObject({ documentName: 'GA drawing', shortDescription: 'GA drawing' });
+  });
+});
+
+describe('Quotation lock (BID-002)', () => {
+  const now = new Date('2026-12-20T12:00:00Z');
+  const closed = { bidClosingDate: '2026-12-10' } as any;
+  const open = { bidClosingDate: '2026-12-25' } as any;
+  it('before the closing date anyone may submit or change', () => {
+    expect(RfqService.quotationLock(open, { status: 'RESPONDED' } as any, false, now)).toBeNull();
+  });
+  it('after the closing date a submitted quotation is final, but a vendor who has not submitted may still submit', () => {
+    expect(RfqService.quotationLock(closed, { status: 'RESPONDED' } as any, false, now)).toMatch(/submitted quotation can no longer be changed/);
+    expect(RfqService.quotationLock(closed, { status: 'ACKNOWLEDGED' } as any, false, now)).toBeNull();
+  });
+  it('after the bid opening nobody submits or changes anything', () => {
+    expect(RfqService.quotationLock(open, { status: 'ACKNOWLEDGED' } as any, true, now)).toMatch(/bids have been opened/);
   });
 });

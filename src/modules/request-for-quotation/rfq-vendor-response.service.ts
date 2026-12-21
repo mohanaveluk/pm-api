@@ -16,9 +16,9 @@ import { RfqVendorComplianceAnswer } from './entities/rfq-vendor-compliance-answ
 import { RfqVendorDeviation } from './entities/rfq-vendor-deviation.entity';
 import {
   PRICE_FREE_TYPES, RfqBidStatus, RfqDeviationCategory, RfqDocumentSection, RfqStatus, RfqVendorStatus,
-  VENDOR_COMMERCIAL_TERM_KEYS, VendorCommercialTerms,
+  VENDOR_COMMERCIAL_TERM_KEYS, VendorCommercialTerms, RFQ_MAX_ADDITIONAL_TERMS, RfqAdditionalTerm,
 } from './enums/rfq.enums';
-import { RfqAcknowledgementDto, RfqDeviationDto, RfqDocumentDto, RfqVendorCommercialTermsDto, RfqVendorResponseDto } from './dto/rfq-request.dto';
+import { RfqAcknowledgementDto, RfqDeviationDto, RfqAdditionalTermDto, RfqDocumentDto, RfqVendorCommercialTermsDto, RfqVendorResponseDto } from './dto/rfq-request.dto';
 import {
   RfqAcknowledgementFormDto, RfqResponseDto, RfqVendorDocumentDto, RfqVendorSummaryDto,
 } from './dto/rfq-response.dto';
@@ -153,17 +153,16 @@ export class RfqVendorResponseService {
     });
     if (rfq.status !== RfqStatus.ISSUED) {
       throw new ConflictException(rfq.status === RfqStatus.SUPERSEDED
-        ? 'A newer revision of this RFQ has been issued — respond to the latest revision.'
-        : `This RFQ revision is ${rfq.status.toLowerCase()} — the response can no longer change.`);
+        ? 'A newer revision of this RFQ has been issued — submit your quotation on the latest revision.'
+        : `This RFQ revision is ${rfq.status.toLowerCase()} — the quotation can no longer change.`);
     }
     if (own.status === RfqVendorStatus.ISSUED) {
-      throw new ConflictException('Acknowledge this RFQ (RFQ Acknowledgement Form) before preparing your response.');
+      throw new ConflictException('Acknowledge this RFQ (RFQ Acknowledgement Form) before preparing your quotation.');
     }
-    if (own.status === RfqVendorStatus.DECLINED) throw new ConflictException('You declined this RFQ — the response cannot be submitted.');
-    // Sealed bid: once the bid closing day is over the bids are about to be (or have been) opened — they are final.
-    if (rfq.sealedBid && rfq.bidClosingDate && String(rfq.bidClosingDate).slice(0, 10) < new Date().toISOString().slice(0, 10)) {
-      throw new ConflictException('The bid closing date has passed — sealed bids can no longer change.');
-    }
+    if (own.status === RfqVendorStatus.DECLINED) throw new ConflictException('You declined this RFQ — a quotation cannot be submitted.');
+    // BID-002: after the bid closing date a submitted quotation is final; after the opening nothing changes.
+    const lock = RfqService.quotationLock(rfq, own, rfq.sealedBid ? await this.rfqService.bidsOpened(rfq.id) : false);
+    if (lock) throw new ConflictException(lock);
 
     // Technical RFQ: the vendor quotes no prices at all — refused here, whatever the screen sends.
     const priceFree = !!rfq.ndaScope && PRICE_FREE_TYPES.includes(rfq.ndaScope);
@@ -236,6 +235,10 @@ export class RfqVendorResponseService {
 
     const currency = dto.quotedCurrency !== undefined ? (dto.quotedCurrency || null) : own.quotedCurrency;
     const commercialTerms = dto.commercialTerms !== undefined ? RfqVendorResponseService.commercialTerms(dto.commercialTerms) : undefined;
+    const additionalTerms = dto.additionalTerms !== undefined ? RfqVendorResponseService.additionalTerms(dto.additionalTerms) : undefined;
+    const technical = dto.technicalDocuments !== undefined
+      ? this.resolveVendorDocuments(dto.technicalDocuments, RfqDocumentSection.VENDOR_TECHNICAL)
+      : null;
     if (dto.submit) {
       const all = rfq.items.map((i) => quotes.get(i.id));
       const missing: string[] = [];
@@ -252,7 +255,7 @@ export class RfqVendorResponseService {
       if (unchecked) missing.push(`${unchecked} checklist answer${unchecked === 1 ? '' : 's'}`);
       const unanswered = rfq.compliances.filter((c) => answers.get(c.id)?.compliant == null).length;
       if (unanswered) missing.push(`${unanswered} compliance answer${unanswered === 1 ? '' : 's'}`);
-      if (missing.length) throw new BadRequestException(`Before submitting your response, fill ${missing.join(', ')}.`);
+      if (missing.length) throw new BadRequestException(`Before submitting your quotation, fill ${missing.join(', ')}.`);
     }
 
     const fromStatus = own.status;
@@ -278,11 +281,13 @@ export class RfqVendorResponseService {
         }
       }
       if (qualification) await this.writeVendorDocuments(manager, rfq, own, qualification, RfqDocumentSection.VENDOR_QUALIFICATION, actor.email);
+      if (technical) await this.writeVendorDocuments(manager, rfq, own, technical, RfqDocumentSection.VENDOR_TECHNICAL, actor.email);
       await this.includeMasterDocuments(manager, rfq, own, masterDocs, actor.email);
 
       await manager.update(RfqVendor, { id: own.id }, {
         quotedCurrency: currency,
         ...(commercialTerms !== undefined ? { commercialTerms } : {}),
+        ...(additionalTerms !== undefined ? { additionalTerms } : {}),
         ...(dto.submit ? {
           status: RfqVendorStatus.RESPONDED, respondedAt: new Date(), respondedBy: actor.email,
           submissionCount: (own.submissionCount ?? 0) + 1,
@@ -295,7 +300,7 @@ export class RfqVendorResponseService {
 
     const saved = await this.rfqService.findOne(organizationId, id, actor);
     if (dto.submit) {
-      this.logger.log(`RFQ ${saved.rfqNumber} Rev ${saved.revisionNo}: response submitted by ${actor.email}`, RfqVendorResponseService.name);
+      this.logger.log(`RFQ ${saved.rfqNumber} Rev ${saved.revisionNo}: quotation submitted by ${actor.email}`, RfqVendorResponseService.name);
       const response = saved.responses.find((r) => r.id === own.id);
       const buyers = [rfq.createdBy, rfq.issuedBy].filter((e): e is string => !!e);
       if (response) {
@@ -394,13 +399,30 @@ export class RfqVendorResponseService {
     return Object.keys(out).length ? out : null;
   }
 
-  /** Every Vendor Document needs its own title (RFQ-DOC-001). */
+  /** Additional Terms in order, trimmed; both parts required; at most RFQ_MAX_ADDITIONAL_TERMS. Null when there are none. */
+  static additionalTerms(list: RfqAdditionalTermDto[]): RfqAdditionalTerm[] | null {
+    if (list.length > RFQ_MAX_ADDITIONAL_TERMS) throw new BadRequestException('You can add a maximum of 100 additional terms.');
+    const out = list.map((t, i) => {
+      const label = (t.label ?? '').trim();
+      const terms = (t.terms ?? '').trim();
+      if (!label || !terms) throw new BadRequestException(`Additional term ${i + 1}: enter the term label and the actual terms`);
+      return { label, terms };
+    });
+    return out.length ? out : null;
+  }
+
+  /**
+   * Vendor Documents need their own title (RFQ-DOC-001); a technical document's short
+   * description is optional and its name falls back to the file name.
+   */
   private resolveVendorDocuments(docs: RfqDocumentDto[], section: RfqDocumentSection) {
     return docs.map((d, i) => {
       if (d.section !== section) throw new BadRequestException(`Documents of section ${d.section} cannot be saved here`);
-      const documentName = (d.documentName ?? '').trim();
+      const shortDescription = (d.shortDescription ?? '').trim() || null;
+      const documentName = (d.documentName ?? '').trim()
+        || (section === RfqDocumentSection.VENDOR_TECHNICAL ? (shortDescription ?? d.fileName ?? 'Technical document').slice(0, 255) : '');
       if (!documentName) throw new BadRequestException(`Enter a title for document ${i + 1}${d.fileName ? ` (${d.fileName})` : ''}`);
-      return { ...d, documentName };
+      return { ...d, documentName, shortDescription };
     });
   }
 
@@ -419,7 +441,10 @@ export class RfqVendorResponseService {
     for (const d of docs) {
       const was = byUrl.get(d.documentUrl);
       if (was) {
-        if (was.documentName !== d.documentName) await manager.update(RfqDocument, { id: was.id }, { documentName: d.documentName });
+        const shortDescription = d.shortDescription ?? null;
+        if (was.documentName !== d.documentName || (was.shortDescription ?? null) !== shortDescription) {
+          await manager.update(RfqDocument, { id: was.id }, { documentName: d.documentName, shortDescription });
+        }
         continue;
       }
       byUrl.set(d.documentUrl, d as unknown as RfqDocument);
@@ -427,7 +452,7 @@ export class RfqVendorResponseService {
         organizationId: rfq.organizationId, rfqId: rfq.id, rfqVendorId: own.id, section,
         documentName: d.documentName, documentUrl: d.documentUrl, fileName: d.fileName ?? null, mimeType: d.mimeType ?? null,
         fileSizeBytes: d.fileSizeBytes ?? null, sourceRequisitionId: null, sourceDocumentId: null, sourceMrNumber: null,
-        vendorDocumentId: d.vendorDocumentId ?? null, uploadedBy: userEmail,
+        vendorDocumentId: d.vendorDocumentId ?? null, shortDescription: d.shortDescription ?? null, uploadedBy: userEmail,
       }));
     }
   }

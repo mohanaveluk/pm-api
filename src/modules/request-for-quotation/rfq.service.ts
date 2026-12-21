@@ -461,6 +461,9 @@ export class RfqService implements OnModuleInit {
       .andWhere('rfq.isDeleted = :no', { no: false })
       .andWhere('rfq.status <> :draft', { draft: RfqStatus.DRAFT });
     if (query.vendorStatus) qb.andWhere('rv.status = :vs', { vs: query.vendorStatus });
+    if (query.acknowledgedOnly) {
+      qb.andWhere('rv.status IN (:...acknowledged)', { acknowledged: [RfqVendorStatus.ACKNOWLEDGED, RfqVendorStatus.RESPONDED] });
+    }
     const term = search?.trim();
     if (term) {
       const like = `%${term.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`;
@@ -552,7 +555,7 @@ export class RfqService implements OnModuleInit {
       latestRevisionId: latest?.id ?? (rfq.isLatestRevision ? rfq.id : null),
       latestRevisionNo: latest?.revisionNo ?? rfq.revisionNo,
       history,
-      permissions: this.permissionsFor(rfq, viewer, own, actor),
+      permissions: this.permissionsFor(rfq, viewer, own, actor, viewer === 'VENDOR' && !!own && rfq.sealedBid ? await this.bidsOpened(rfq.id) : false),
     });
     // Sealed bid: until the authorized quorum has opened the bids of this
     // revision, the company sees who responded but not one price (screens,
@@ -565,12 +568,36 @@ export class RfqService implements OnModuleInit {
     return response.sealedVendorIds.length ? RfqService.withoutVendorPrices(response, new Set(response.sealedVendorIds)) : response;
   }
 
+  /** A bid opening session has opened this revision's bids: no quotation can be submitted or changed any more. */
+  async bidsOpened(rfqId: string): Promise<boolean> {
+    const rows: unknown[] = await this.dataSource.query(
+      "SELECT 1 FROM bid_opening_sessions WHERE rfqId = ? AND status = 'OPENED' LIMIT 1", [rfqId]);
+    return rows.length > 0;
+  }
+
+  /**
+   * Why the vendor's quotation can no longer be submitted or changed (BID-002), or null:
+   * - once the bids are opened, nobody submits or changes anything;
+   * - once the bid closing date is over, a quotation already submitted is final,
+   *   but a vendor who has not submitted yet may still submit until the opening.
+   * "Over" means over everywhere (UTC−12), like the closing-date check itself.
+   */
+  static quotationLock(rfq: Pick<Rfq, 'bidClosingDate'>, own: Pick<RfqVendor, 'status'>, opened: boolean, now = new Date()): string | null {
+    if (opened) return 'The bids have been opened — quotations can no longer be submitted or changed.';
+    const closed = !!rfq.bidClosingDate && String(rfq.bidClosingDate).slice(0, 10) < earliestToday(now);
+    if (closed && own.status === RfqVendorStatus.RESPONDED) {
+      return 'The bid closing date has passed — a submitted quotation can no longer be changed.';
+    }
+    return null;
+  }
+
   /**
    * Whose prices the company may not see on this revision: ALL while no opening
    * session has opened a sealed bid; after the opening, the vendors it left out
    * (an opening from before the vendor choice released everyone). Not a sealed
    * bid, or a draft: nobody.
    */
+
   private async sealedVendorIds(rfq: Rfq): Promise<'ALL' | Set<string>> {
     if (!rfq.sealedBid || rfq.status === RfqStatus.DRAFT) return new Set();
     try {
@@ -586,13 +613,13 @@ export class RfqService implements OnModuleInit {
     }
   }
 
-  /** The prices of the given vendors removed (totals, line prices, other and optional charges); every vendor when no set is given. */
   /** Commercial Terms belong to the vendors (RFQ-COM-001): a buyer request carrying one is refused, not silently dropped. */
   static assertNoBuyerCommercialTerms(dto: Partial<CreateRfqDto>): void {
     const sent = BUYER_COMMERCIAL_TERM_COLUMNS.filter((k) => blank((dto as Record<string, string | null | undefined>)[k]) !== null);
     if (sent.length) throw new BadRequestException(BUYER_COMMERCIAL_TERMS_MESSAGE);
   }
 
+  /** The prices of the given vendors removed (totals, line prices, other and optional charges); every vendor when no set is given. */
   static withoutVendorPrices(r: RfqResponseDto, only?: Set<string>): RfqResponseDto {
     const hide = (id: string) => !only || only.has(id);
     return {
@@ -601,7 +628,7 @@ export class RfqService implements OnModuleInit {
       responses: r.responses.map((x) => !hide(x.id) ? x : ({
         // Commercial Terms are part of the commercial offer: sealed with the prices.
         ...x, quotedCurrency: null, quotedTotal: null, quotedTotalUsd: null, otherCharges: [], optionalCharges: [], optionalChargesTotal: null,
-        commercialTerms: null,
+        commercialTerms: null, additionalTerms: [],
         quotes: x.quotes.map((q) => ({ ...q, unitPrice: null, totalPrice: null, exchangeRate: null, totalPriceUsd: null })),
       })),
     };
@@ -1146,16 +1173,18 @@ export class RfqService implements OnModuleInit {
 
   // ── Access ───────────────────────────────────────────────────────
 
-  permissionsFor(rfq: Rfq, viewer: RfqViewer, own: RfqVendor | null, actor: RfqActor): RfqPermissionsDto {
+  permissionsFor(rfq: Rfq, viewer: RfqViewer, own: RfqVendor | null, actor: RfqActor, opened = false): RfqPermissionsDto {
     const latest = rfq.isLatestRevision !== false;
     const buyer = viewer === 'BUYER';
     const vendor = viewer === 'VENDOR' && !!own;
     const open = rfq.status === RfqStatus.ISSUED;
+    const quotationLock = vendor && open ? RfqService.quotationLock(rfq, own!, opened) : null;
     return {
       viewer,
       canEditBuyer: buyer && latest && rfq.status === RfqStatus.DRAFT,
       canEditCompliance: buyer && latest && RFQ_COMPLIANCE_EDITABLE_STATUSES.includes(rfq.status),
-      canEditVendor: vendor && open && [RfqVendorStatus.ACKNOWLEDGED, RfqVendorStatus.RESPONDED].includes(own!.status),
+      canEditVendor: vendor && open && !quotationLock && [RfqVendorStatus.ACKNOWLEDGED, RfqVendorStatus.RESPONDED].includes(own!.status),
+      quotationLock,
       canAcknowledge: vendor && open && own!.status === RfqVendorStatus.ISSUED,
       canIssue: buyer && latest && rfq.status === RfqStatus.DRAFT,
       canCreateRevision: buyer && this.canRevise(rfq),

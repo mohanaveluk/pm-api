@@ -27,7 +27,7 @@ export function toDocument(d: RfqDocument): RfqDocumentResponseDto {
     mimeType: d.mimeType ?? null, fileSizeBytes: d.fileSizeBytes != null ? Number(d.fileSizeBytes) : null,
     sourceRequisitionId: d.sourceRequisitionId ?? null, sourceDocumentId: d.sourceDocumentId ?? null,
     sourceMrNumber: d.sourceMrNumber ?? null, vendorDocumentId: d.vendorDocumentId ?? null,
-    rfqVendorId: d.rfqVendorId ?? null, uploadedBy: d.uploadedBy ?? null, uploadedAt: d.uploadedAt,
+    rfqVendorId: d.rfqVendorId ?? null, shortDescription: d.shortDescription ?? null, uploadedBy: d.uploadedBy ?? null, uploadedAt: d.uploadedAt,
   };
 }
 
@@ -139,6 +139,11 @@ export function toResponseDetail(v: RfqVendor, items: RfqItem[], docs: RfqDocume
       .sort((a, b) => +new Date(a.uploadedAt) - +new Date(b.uploadedAt))
       .map(toDocument),
     commercialTerms: v.commercialTerms ?? null,
+    additionalTerms: v.additionalTerms ?? [],
+    technicalDocuments: docs
+      .filter((d) => d.rfqVendorId === v.id && d.section === RfqDocumentSection.VENDOR_TECHNICAL)
+      .sort((a, b) => +new Date(a.uploadedAt) - +new Date(b.uploadedAt))
+      .map(toDocument),
   };
 }
 
@@ -248,7 +253,7 @@ export function toResponse(
       uom: i.uom ?? null, mrQuantity: i.mrQuantity ?? null, rfqQuantity: i.rfqQuantity, materialListUrl: i.materialListUrl ?? null,
     })),
     documents: docs.filter((d) => !d.rfqVendorId && d.section !== RfqDocumentSection.VENDOR_QUALIFICATION
-      && d.section !== RfqDocumentSection.ACKNOWLEDGEMENT)
+      && d.section !== RfqDocumentSection.ACKNOWLEDGEMENT && d.section !== RfqDocumentSection.VENDOR_TECHNICAL)
       .sort((a, b) => +new Date(a.uploadedAt) - +new Date(b.uploadedAt)).map(toDocument),
     compliances: (r.compliances ?? []).slice().sort((a, b) => a.sequence - b.sequence).map((c) => ({
       id: c.id, sequence: c.sequence, sourceComplianceId: c.sourceComplianceId ?? null,

@@ -42,6 +42,7 @@ export class RfqDocumentResponseDto {
   @ApiPropertyOptional() vendorDocumentId: string | null;
   @ApiPropertyOptional() rfqVendorId: string | null;
   @ApiPropertyOptional() uploadedBy: string | null;
+  @ApiPropertyOptional({ nullable: true }) shortDescription?: string | null;
   @ApiProperty() uploadedAt: Date;
 }
 
@@ -165,6 +166,10 @@ export class RfqVendorResponseDetailDto extends RfqVendorEntryDto {
   qualificationDocuments: RfqDocumentResponseDto[];
   @ApiPropertyOptional({ type: Object, nullable: true, description: 'Commercial Terms the vendor entered; null while a sealed bid is unopened' })
   commercialTerms: Record<string, string | null> | null;
+  @ApiProperty({ type: Object, isArray: true, description: 'Additional Terms ({ label, terms }) in order; empty while a sealed bid is unopened' })
+  additionalTerms: Array<{ label: string; terms: string }>;
+  @ApiProperty({ type: [RfqDocumentResponseDto], description: 'Vendor Technical Documents (section VENDOR_TECHNICAL)' })
+  technicalDocuments: RfqDocumentResponseDto[];
 }
 
 /** What the signed-in user may do on this revision right now. */
@@ -172,7 +177,9 @@ export class RfqPermissionsDto {
   @ApiProperty({ enum: ['BUYER', 'VENDOR', 'READER'] }) viewer: 'BUYER' | 'VENDOR' | 'READER';
   @ApiProperty({ description: 'The buyer tabs (letter … price schedule, vendors) — the latest revision while a draft' }) canEditBuyer: boolean;
   @ApiProperty({ description: 'The compliance requirements' }) canEditCompliance: boolean;
-  @ApiProperty({ description: "The vendor's own response" }) canEditVendor: boolean;
+  @ApiProperty({ description: "The vendor's own quotation" }) canEditVendor: boolean;
+  @ApiPropertyOptional({ nullable: true, description: 'Why the vendor can no longer submit or change its quotation (bid closing / bid opening)' })
+  quotationLock?: string | null;
   @ApiProperty({ description: 'The vendor can submit the RFQ Acknowledgement Form' }) canAcknowledge: boolean;
   @ApiProperty() canIssue: boolean;
   @ApiProperty({ description: 'New Version — the latest revision, once issued' }) canCreateRevision: boolean;
