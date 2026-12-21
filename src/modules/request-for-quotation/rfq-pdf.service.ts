@@ -76,8 +76,9 @@ const SECTION_LABELS: Record<RfqDocumentSection, string> = {
   [RfqDocumentSection.TECHNICAL_SPECIFICATION]: 'Technical Specifications',
   [RfqDocumentSection.DRAWING_DATASHEET]: 'Drawings & Datasheets',
   [RfqDocumentSection.MATERIAL_LIST]: 'Material List',
-  [RfqDocumentSection.VENDOR_QUALIFICATION]: 'Vendor Qualification',
+  [RfqDocumentSection.VENDOR_QUALIFICATION]: 'Vendor Documents',
   [RfqDocumentSection.ACKNOWLEDGEMENT]: 'Acknowledgement',
+  [RfqDocumentSection.VENDOR_TECHNICAL]: 'Vendor Technical Documents',
 };
 
 const SCOPE: Array<[keyof RfqResponseDto, string]> = [
@@ -477,6 +478,11 @@ export class RfqPdfService {
           unbreakable: true,
         }) as Content)
         : [{ text: 'No commercial terms entered.', italics: true, color: COLOR.muted, margin: [0, 0, 0, 10] } as Content]),
+      ...((r.additionalTerms ?? []).length ? [
+        { text: 'Additional Terms', style: 'label', margin: [0, 6, 0, 4] } as Content,
+        grid([30, 140, '*'], ['Sr. No.', 'Term Label', 'Actual Terms'],
+          r.additionalTerms.map((t, i) => [{ text: String(i + 1), alignment: 'center' }, { text: t.label }, { text: t.terms }]), ''),
+      ] : []),
 
       { text: `Vendor Documents — ${r.vendorName}`, style: 'h3', margin: [0, 10, 0, 6] },
       grid([22, '*', 130, 80, 70], ['#', 'Document Title', 'File', 'Uploaded', 'Source'],
@@ -487,6 +493,15 @@ export class RfqPdfService {
           { text: d.uploadedAt ? new Date(d.uploadedAt).toISOString().slice(0, 16).replace('T', ' ') : '—' },
           { text: d.vendorDocumentId ? 'Vendor Master' : 'Uploaded' },
         ]), 'No vendor documents.'),
+
+      { text: `Vendor Technical Documents — ${r.vendorName}`, style: 'h3', margin: [0, 10, 0, 6] },
+      grid([22, '*', 150, 80], ['#', 'Short Description', 'File', 'Uploaded'],
+        (r.technicalDocuments ?? []).map((d, i) => [
+          { text: String(i + 1), alignment: 'center' },
+          { text: dash(d.shortDescription) },
+          { text: d.fileName || 'Download', link: d.documentUrl, color: COLOR.primary, decoration: 'underline' },
+          { text: d.uploadedAt ? new Date(d.uploadedAt).toISOString().slice(0, 16).replace('T', ' ') : '—' },
+        ]), 'No technical documents.'),
     ];
 
     for (const [section, title] of [['TECHNICAL', 'Checklist — Technical offer must include'], ['COMMERCIAL', 'Checklist — Commercial offer must include']] as const) {

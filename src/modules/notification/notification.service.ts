@@ -108,7 +108,7 @@ const ACTION_PHRASES: Record<string, string> = {
   LOCKED: 'locked',
   ISSUED: 'issued to the vendors',
   REVISED: 'revised (new version)',
-  QUOTED: 'responded to by the vendor',
+  QUOTED: 'quoted by the vendor (quotation submitted)',
   ACKNOWLEDGED: 'acknowledged by the vendor',
   DECLINED: 'declined by the vendor',
 };

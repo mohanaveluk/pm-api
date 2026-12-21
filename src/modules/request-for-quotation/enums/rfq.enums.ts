@@ -142,6 +142,8 @@ export enum RfqDocumentSection {
   VENDOR_QUALIFICATION      = 'VENDOR_QUALIFICATION',
   /** The vendor's, attached to its RFQ Acknowledgement Form. */
   ACKNOWLEDGEMENT           = 'ACKNOWLEDGEMENT',
+  /** The vendor's technical documents of its quotation (Vendor Technical Documents tab), each with an optional short description. */
+  VENDOR_TECHNICAL          = 'VENDOR_TECHNICAL',
 }
 
 /** Sections the company buyer manages (no rfqVendorId). */
@@ -159,7 +161,12 @@ export const BUYER_DOCUMENT_SECTIONS: readonly RfqDocumentSection[] = [
 export const VENDOR_DOCUMENT_SECTIONS: readonly RfqDocumentSection[] = [
   RfqDocumentSection.VENDOR_QUALIFICATION,
   RfqDocumentSection.ACKNOWLEDGEMENT,
+  RfqDocumentSection.VENDOR_TECHNICAL,
 ];
+
+/** Additional Terms a vendor may add to its Commercial Terms. */
+export const RFQ_MAX_ADDITIONAL_TERMS = 100;
+export interface RfqAdditionalTerm { label: string; terms: string }
 
 /** Vendors on one RFQ revision (a sensible cap for one email batch). */
 export const RFQ_MAX_VENDORS = 50;

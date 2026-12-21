@@ -3,7 +3,7 @@ import {
 } from 'typeorm';
 import { Rfq } from './rfq.entity';
 import { Vendor } from '../../vendor/entities/vendor.entity';
-import { RfqEmailStatus, RfqVendorStatus, VendorCommercialTerms } from '../enums/rfq.enums';
+import { RfqEmailStatus, RfqVendorStatus, VendorCommercialTerms, RfqAdditionalTerm } from '../enums/rfq.enums';
 import { RfqVendorItemQuote } from './rfq-vendor-item-quote.entity';
 import { RfqVendorOtherCharge } from './rfq-vendor-other-charge.entity';
 import { RfqVendorChecklistItem } from './rfq-vendor-checklist-item.entity';
@@ -110,6 +110,10 @@ export class RfqVendor {
   /** Commercial Terms entered by the vendor (RFQ-COM-001): the commercial fields and its remarks. */
   @Column({ type: 'json', nullable: true })
   commercialTerms: VendorCommercialTerms | null;
+
+  /** Additional Terms the vendor added to its Commercial Terms (at most RFQ_MAX_ADDITIONAL_TERMS), in order. */
+  @Column({ type: 'json', nullable: true })
+  additionalTerms: RfqAdditionalTerm[] | null;
 
   /** How many times the response was submitted (re-submissions update it). */
   @Column({ type: 'int', default: 0 })

@@ -5,8 +5,7 @@ import {
   IsString, IsUUID, IsUrl, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
 } from 'class-validator';
 import {
-  RFQ_CHECKLIST_MAX_ITEMS, RFQ_MAX_VENDORS, RFQ_NUMBER_PATTERN, RfqBidStatus, RfqChecklistSection, RfqDeviationCategory, RfqDocumentSection, RfqItemSource, RfqNdaScope, RfqStatus, RfqVendorStatus,
-} from '../enums/rfq.enums';
+  RFQ_CHECKLIST_MAX_ITEMS, RFQ_MAX_VENDORS, RFQ_NUMBER_PATTERN, RfqBidStatus, RfqChecklistSection, RfqDeviationCategory, RfqDocumentSection, RfqItemSource, RfqNdaScope, RfqStatus, RfqVendorStatus, RFQ_MAX_ADDITIONAL_TERMS } from '../enums/rfq.enums';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const text = (max = 10000) => [IsOptional(), IsString(), MaxLength(max)];
@@ -29,6 +28,7 @@ export class RfqDocumentDto {
   documentUrl: string;
 
   @ApiPropertyOptional({ nullable: true }) @OptionalText(255) fileName?: string | null;
+  @ApiPropertyOptional({ nullable: true, description: 'Optional short description (vendor technical documents)' }) @OptionalText(500) shortDescription?: string | null;
   @ApiPropertyOptional({ nullable: true }) @OptionalText(100) mimeType?: string | null;
 
   @ApiPropertyOptional({ nullable: true })
@@ -294,6 +294,12 @@ export class RfqDeviationDto {
   justification?: string | null;
 }
 
+/** One Additional Term of the vendor's Commercial Terms: both parts required. */
+export class RfqAdditionalTermDto {
+  @ApiProperty({ example: 'Delivery Terms' }) @IsString() @IsNotEmpty() @MaxLength(200) label: string;
+  @ApiProperty({ example: 'Delivery shall be completed within 30 days.' }) @IsString() @IsNotEmpty() @MaxLength(10000) terms: string;
+}
+
 /** The vendor's Commercial Terms (RFQ-COM-001). Blank clears a field. */
 export class RfqVendorCommercialTermsDto {
   @ApiPropertyOptional() @OptionalText() pricingFormat?: string | null;
@@ -347,6 +353,15 @@ export class RfqVendorResponseDto {
   @IsOptional() @ValidateNested() @Type(() => RfqVendorCommercialTermsDto)
   commercialTerms?: RfqVendorCommercialTermsDto;
 
+  @ApiPropertyOptional({ type: [RfqAdditionalTermDto], description: 'Additional Terms, in order (replaces what was saved; at most 100)' })
+  @IsOptional() @IsArray() @ArrayMaxSize(RFQ_MAX_ADDITIONAL_TERMS, { message: 'You can add a maximum of 100 additional terms.' })
+  @ValidateNested({ each: true }) @Type(() => RfqAdditionalTermDto)
+  additionalTerms?: RfqAdditionalTermDto[];
+
+  @ApiPropertyOptional({ type: [RfqDocumentDto], description: 'Vendor Technical Documents (section VENDOR_TECHNICAL; replaces what was saved)' })
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => RfqDocumentDto)
+  technicalDocuments?: RfqDocumentDto[];
+
   @ApiPropertyOptional({ default: false, description: 'true submits the response (vendor status RESPONDED; the buyer is emailed); it can still be revised' })
   @IsOptional() @IsBoolean()
   submit?: boolean;
@@ -396,6 +411,10 @@ export class RfqQueryDto {
   @ApiPropertyOptional({ enum: RfqVendorStatus, description: "Vendor list: only RFQs where the vendor's own status is this" })
   @IsOptional() @IsEnum(RfqVendorStatus)
   vendorStatus?: RfqVendorStatus;
+
+  @ApiPropertyOptional({ description: 'Vendor list ("Submit for Quotation"): only RFQs the vendor has acknowledged — quotation due or already submitted' })
+  @IsOptional() @Transform(({ value }) => value === true || value === 'true') @IsBoolean()
+  acknowledgedOnly?: boolean;
 }
 
 export class RfqRequisitionOptionsQueryDto {

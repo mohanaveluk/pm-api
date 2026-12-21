@@ -846,18 +846,18 @@ const money = (v: number | null, currency: string | null): string =>
 
 /** Plain-text subject line (do not HTML-escape). */
 export const rfqResponseSubmittedSubject = (d: RfqResponseSubmittedData): string =>
-  `${d.resubmitted ? 'Updated response' : 'Response received'}: RFQ ${d.rfqNumber}${d.revisionNo ? ` Rev ${d.revisionNo}` : ''} — ${d.vendorName}`;
+  `${d.resubmitted ? 'Updated quotation' : 'Quotation received'}: RFQ ${d.rfqNumber}${d.revisionNo ? ` Rev ${d.revisionNo}` : ''} — ${d.vendorName}`;
 
 export const rfqResponseSubmittedTemplate = (d: RfqResponseSubmittedData): string => {
   const project = [d.projectCode, d.projectName].filter(Boolean).map(escapeHtml).join(' — ') || '—';
   const verb = d.resubmitted ? 'updated its' : 'submitted its';
   const body = `
               <p class="em-text" style="${css(STYLES.paragraph, { margin: 0 })}">
-                <strong style="${st('strong')}">${escapeHtml(d.vendorName)}</strong> has ${verb} response to
+                <strong style="${st('strong')}">${escapeHtml(d.vendorName)}</strong> has ${verb} quotation for
                 RFQ <strong style="${st('strong')}">${escapeHtml(d.rfqNumber)}</strong>${d.subject ? ` — ${escapeHtml(d.subject)}` : ''}.
               </p>
 
-              ${detailsCard('Response summary', [
+              ${detailsCard('Quotation summary', [
                 { label: 'RFQ Number', value: `<span style="${st('accent')}">${escapeHtml(d.rfqNumber)}</span> &nbsp;${badge(`Rev ${d.revisionNo}`, 'neutral')}` },
                 { label: 'Vendor', value: escapeHtml(d.vendorName) },
                 { label: 'Project', value: project },
@@ -876,17 +876,17 @@ export const rfqResponseSubmittedTemplate = (d: RfqResponseSubmittedData): strin
                 { label: 'Tracking ID', value: `<span style="${st('mono')}">${or(d.trackingId)}</span>` },
               ])}
 
-              ${button(escapeHtml(d.viewUrl), 'Review Response')}
+              ${button(escapeHtml(d.viewUrl), 'Review Quotation')}
 
               ${callout('info', 'ℹ️', 'Next step.', 'Open the RFQ to review the prices, compliance answers, deviations and documents, then complete or approve it.', true)}`;
 
   return renderShell({
     title: rfqResponseSubmittedSubject(d),
-    preheader: escapeHtml(`${d.vendorName} has ${verb} response to RFQ ${d.rfqNumber}.`),
+    preheader: escapeHtml(`${d.vendorName} has ${verb} quotation for RFQ ${d.rfqNumber}.`),
     heroIcon: THEME.heroIconApproved,
-    heroIconAlt: 'Response received',
-    heroTitle: d.resubmitted ? 'Vendor Response Updated' : 'Vendor Response Received',
-    heroSubtitle: `${d.vendorName} has responded to your Request for Quotation.`,
+    heroIconAlt: 'Quotation received',
+    heroTitle: d.resubmitted ? 'Vendor Quotation Updated' : 'Vendor Quotation Received',
+    heroSubtitle: `${d.vendorName} has submitted a quotation for your Request for Quotation.`,
     body,
     supportEmail: d.supportEmail,
   });
@@ -1011,7 +1011,7 @@ function sharedDeviations(title: string, rows: RfqSharedDeviation[], requirement
 
 /** Plain-text subject line (do not HTML-escape). */
 export const rfqResponseSharedSubject = (d: RfqResponseSharedData): string =>
-  `Vendor response shared: RFQ ${d.rfqNumber}${d.revisionNo ? ` Rev ${d.revisionNo}` : ''} — ${d.vendorName}`;
+  `Vendor quotation shared: RFQ ${d.rfqNumber}${d.revisionNo ? ` Rev ${d.revisionNo}` : ''} — ${d.vendorName}`;
 
 export const rfqResponseSharedTemplate = (d: RfqResponseSharedData): string => {
   const project = [d.projectCode, d.projectName].filter(Boolean).map(escapeHtml).join(' — ') || '—';
@@ -1025,13 +1025,13 @@ export const rfqResponseSharedTemplate = (d: RfqResponseSharedData): string => {
               <p class="em-text" style="${css(STYLES.paragraph, { margin: 0 })}">
                 Hello ${escapeHtml(d.recipientName)},<br /><br />
                 <strong style="${st('strong')}">${escapeHtml(d.sharedByName)}</strong> has shared
-                <strong style="${st('strong')}">${escapeHtml(d.vendorName)}</strong>'s response to RFQ
+                <strong style="${st('strong')}">${escapeHtml(d.vendorName)}</strong>'s quotation for RFQ
                 <strong style="${st('strong')}">${escapeHtml(d.rfqNumber)}</strong> with you, for the material requisition${d.requisitions.length === 1 ? '' : 's'}
                 ${escapeHtml(d.requisitions.join(', ') || '—')}.
               </p>
               ${d.message ? callout('info', '💬', 'Message:', multiline(d.message), true) : ''}
 
-              ${detailsCard('Response', [
+              ${detailsCard('Quotation', [
                 { label: 'RFQ', value: `<span style="${st('accent')}">${escapeHtml(d.rfqNumber)}</span> &nbsp;${badge(`Rev ${d.revisionNo}`, 'neutral')}` },
                 { label: 'Subject', value: or(d.subject) },
                 { label: 'Project', value: project },
@@ -1055,10 +1055,10 @@ export const rfqResponseSharedTemplate = (d: RfqResponseSharedData): string => {
 
   return renderShell({
     title: rfqResponseSharedSubject(d),
-    preheader: escapeHtml(`${d.sharedByName} shared ${d.vendorName}'s response to RFQ ${d.rfqNumber} with you.`),
+    preheader: escapeHtml(`${d.sharedByName} shared ${d.vendorName}'s quotation for RFQ ${d.rfqNumber} with you.`),
     heroIcon: THEME.heroIconRfq,
-    heroIconAlt: 'Vendor response',
-    heroTitle: 'Vendor Response Shared',
+    heroIconAlt: 'Vendor quotation',
+    heroTitle: 'Vendor Quotation Shared',
     heroSubtitle: `${d.vendorName} — RFQ ${d.rfqNumber}`,
     body,
     supportEmail: d.supportEmail,

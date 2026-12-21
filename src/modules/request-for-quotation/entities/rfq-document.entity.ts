@@ -60,6 +60,10 @@ export class RfqDocument {
   @Column({ type: 'varchar', length: 36, nullable: true })
   vendorDocumentId: string | null;
 
+  /** Optional short description (the vendor's technical documents). */
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  shortDescription: string | null;
+
   @Column({ type: 'varchar', length: 255, nullable: true })
   uploadedBy: string | null;
 
