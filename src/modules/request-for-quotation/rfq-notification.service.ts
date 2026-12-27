@@ -154,7 +154,7 @@ export class RfqNotificationService {
         const q = quotes.get(i.id);
         return {
           lineNumber: i.lineNumber, itemCode: i.itemCode, description: i.description, uom: i.uom, rfqQuantity: i.rfqQuantity,
-          bid: q?.bidStatus === RfqBidStatus.BID ? 'Bid' : q?.bidStatus === RfqBidStatus.NOT_TO_BID ? 'Not to Bid' : 'Not answered',
+          bid: q?.bidStatus === RfqBidStatus.BID ? 'Bid' : q?.bidStatus === RfqBidStatus.NOT_TO_BID ? 'No Bid' : 'Not answered',
           deliveryDuration: q?.deliveryDuration ?? null,
           remarks: q?.remarks ?? null,
           ...(includePrices ? { unitPrice: q?.unitPrice ?? null, totalPrice: q?.totalPrice ?? null } : {}),

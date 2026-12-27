@@ -412,7 +412,7 @@ export class RfqQueryDto {
   @IsOptional() @IsEnum(RfqVendorStatus)
   vendorStatus?: RfqVendorStatus;
 
-  @ApiPropertyOptional({ description: 'Vendor list ("Submit for Quotation"): only RFQs the vendor has acknowledged — quotation due or already submitted' })
+  @ApiPropertyOptional({ description: 'Vendor list ("Submit No Bid Quotation"): only RFQs the vendor has acknowledged — quotation due or already submitted' })
   @IsOptional() @Transform(({ value }) => value === true || value === 'true') @IsBoolean()
   acknowledgedOnly?: boolean;
 }

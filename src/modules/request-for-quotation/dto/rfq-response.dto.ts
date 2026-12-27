@@ -148,7 +148,7 @@ export class RfqVendorEntryDto {
   @ApiPropertyOptional({ description: 'Bid lines plus other charges (optional charges excluded), in the quoted currency' }) quotedTotal: number | null;
   @ApiPropertyOptional({ description: 'Bid lines in USD' }) quotedTotalUsd: number | null;
   @ApiProperty({ description: 'Lines the vendor bids for' }) bidCount: number;
-  @ApiProperty({ description: 'Lines marked Not to Bid' }) notToBidCount: number;
+  @ApiProperty({ description: 'Lines marked No Bid' }) notToBidCount: number;
 }
 
 /** One vendor's full response (the buyer sees every vendor's; a vendor only its own). */

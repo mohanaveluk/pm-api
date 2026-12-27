@@ -402,7 +402,7 @@ export class RfqPdfService {
         ['Will submit a quotation', ack ? (ack.willSubmitQuotation ? 'Yes' : 'No') : '—'],
         ['Contact Person', ack ? [ack.contactPerson, ack.email, ack.phone].filter(Boolean).join('\n') : '—'],
         ['Acknowledged', ack ? dateTime(ack.acknowledgedAt) : '—'],
-        ['Lines bid', `${r.bidCount} of ${items.length}${r.notToBidCount ? ` (${r.notToBidCount} not to bid)` : ''}`],
+        ['Lines bid', `${r.bidCount} of ${items.length}${r.notToBidCount ? ` (${r.notToBidCount} No Bid)` : ''}`],
         ['Quoted Currency', dash(r.quotedCurrency)],
       ]),
       { text: 'Price Schedule', style: 'h3' },
@@ -420,7 +420,7 @@ export class RfqPdfService {
             { text: dash(i.uom) },
             { text: qty(i.rfqQuantity), alignment: 'right' },
             q?.bidStatus
-              ? { text: notBid ? 'Not to Bid' : 'Bid', bold: true, color: notBid ? COLOR.no : COLOR.yes }
+              ? { text: notBid ? 'No Bid' : 'Bid', bold: true, color: notBid ? COLOR.no : COLOR.yes }
               : { text: '—', color: COLOR.muted },
             { text: notBid ? '—' : num(q?.unitPrice), alignment: 'right' },
             { text: notBid ? '—' : num(q?.totalPrice), alignment: 'right' },

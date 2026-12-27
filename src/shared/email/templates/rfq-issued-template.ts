@@ -900,7 +900,7 @@ export interface RfqSharedLine {
   description: string;
   uom: string | null;
   rfqQuantity: number;
-  /** 'Bid' | 'Not to Bid' | 'Not answered' */
+  /** 'Bid' | 'No Bid' | 'Not answered' */
   bid: string;
   deliveryDuration: string | null;
   remarks: string | null;
@@ -958,7 +958,7 @@ function sharedLinesTable(d: RfqResponseSharedData): string {
       <td class="em-text em-line" style="${st('linesCell')}">${l.lineNumber}</td>
       <td class="em-text em-line" style="${st('linesCell')}"><span class="em-link" style="${st('linesCode')}">${escapeHtml(l.itemCode)}</span><br />${escapeHtml(l.description)}</td>
       <td class="em-heading em-line" style="${st('linesCell', 'linesNum')}">${escapeHtml(l.rfqQuantity)} ${escapeHtml(l.uom ?? '')}</td>
-      <td class="em-text em-line" style="${st('linesCell')}">${l.bid === 'Bid' ? badge('Bid', 'success') : l.bid === 'Not to Bid' ? badge('Not to Bid', 'danger') : badge('—', 'neutral')}</td>
+      <td class="em-text em-line" style="${st('linesCell')}">${l.bid === 'Bid' ? badge('Bid', 'success') : l.bid === 'No Bid' ? badge('No Bid', 'danger') : badge('—', 'neutral')}</td>
       <td class="em-text em-line" style="${st('linesCell')}">${or(l.deliveryDuration)}</td>
       ${d.includePrices ? `<td class="em-heading em-line" style="${st('linesCell', 'linesNum')}">${money(l.unitPrice ?? null, null)}</td>
       <td class="em-heading em-line" style="${st('linesCell', 'linesNum')}">${money(l.totalPrice ?? null, null)}</td>` : ''}

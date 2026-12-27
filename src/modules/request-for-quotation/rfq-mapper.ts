@@ -31,7 +31,7 @@ export function toDocument(d: RfqDocument): RfqDocumentResponseDto {
   };
 }
 
-/** Totals of one vendor's response: Not to Bid lines are left out. */
+/** Totals of one vendor's response: No Bid lines are left out. */
 export function vendorTotals(v: RfqVendor): Pick<RfqVendorEntryDto, 'quotedTotal' | 'quotedTotalUsd' | 'bidCount' | 'notToBidCount'> {
   const quotes = v.quotes ?? [];
   const bids = quotes.filter((q) => q.bidStatus === RfqBidStatus.BID);
