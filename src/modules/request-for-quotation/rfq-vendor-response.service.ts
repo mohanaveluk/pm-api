@@ -34,7 +34,7 @@ const humanize = (v: string) => v.toLowerCase().replace(/_/g, ' ').replace(/\b\w
 /**
  * Requests for Quotation — the vendor side. A vendor account answers only its
  * own invitation (rfq_vendors row) on a revision: the RFQ Acknowledgement
- * Form, then its response — prices (or Not to Bid per line), other charges,
+ * Form, then its response — prices (or No Bid per line), other charges,
  * qualification documents (every active Vendor Master document is always
  * included), checklist, compliance answers, and technical / commercial
  * deviations. The response can be revised while the revision is open; once a
@@ -243,7 +243,7 @@ export class RfqVendorResponseService {
       const all = rfq.items.map((i) => quotes.get(i.id));
       const missing: string[] = [];
       const undecided = all.filter((q) => !q?.bidStatus).length;
-      if (undecided) missing.push(`Bid or Not to Bid for ${undecided} line${undecided === 1 ? '' : 's'}`);
+      if (undecided) missing.push(`Bid or No Bid for ${undecided} line${undecided === 1 ? '' : 's'}`);
       const bids = all.filter((q) => q?.bidStatus === RfqBidStatus.BID);
       if (!bids.length && !undecided) missing.push(priceFree ? 'a Bid on at least one line (or decline the RFQ)' : 'a price for at least one line (or decline the RFQ)');
       if (!priceFree) {

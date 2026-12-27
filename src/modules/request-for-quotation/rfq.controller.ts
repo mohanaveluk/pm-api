@@ -394,7 +394,7 @@ export class RfqController {
   @Roles(...VENDORS)
   @idParam
   @ApiOperation({
-    summary: 'Vendor: save my response (prices / Not to Bid, other charges, checklist, compliance, deviations, documents)',
+    summary: 'Vendor: save my response (prices / No Bid, other charges, checklist, compliance, deviations, documents)',
     description: 'With `submit: true` the response is submitted and the buyer is emailed.',
   })
   @ApiBody({ type: RfqVendorResponseDto })

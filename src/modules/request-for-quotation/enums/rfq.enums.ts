@@ -207,7 +207,7 @@ export const RFQ_READER_ROLES = [...RFQ_BUYER_ROLES, 'DepartmentManager', 'Disci
 /** The vendor-side account (sees only the RFQs issued to its own vendor). */
 export const RFQ_VENDOR_ROLE = ['ExternalUser', 'Vendor'];
 
-export const RFQ_DEFAULT_SUBJECT = 'Request for Quotation for [Item/Service Name]';
+export const RFQ_DEFAULT_SUBJECT = 'Request Quotation for [Item/Service Name]';
 
 export const RFQ_DEFAULT_CONTENT =
   'You are invited to submit your quotation for the scope described in this RFQ package. ' +
