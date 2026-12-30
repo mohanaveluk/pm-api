@@ -100,6 +100,6 @@ describe('Quotation lock (BID-002)', () => {
     expect(RfqService.quotationLock(closed, { status: 'ACKNOWLEDGED' } as any, false, now)).toBeNull();
   });
   it('after the bid opening nobody submits or changes anything', () => {
-    expect(RfqService.quotationLock(open, { status: 'ACKNOWLEDGED' } as any, true, now)).toMatch(/bids have been opened/);
+    expect(RfqService.quotationLock(open, { status: 'ACKNOWLEDGED' } as any, true, now)).toMatch(/Quotations for this RFQ are closed/);
   });
 });

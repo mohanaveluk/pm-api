@@ -8,6 +8,7 @@ export enum DocumentNumberType {
   RFQ = 'RFQ',
   MATERIAL_REQUISITION = 'MR',
   PURCHASE_ORDER = 'PO',
+  BID = 'BID',
 }
 
 /** Digits of the running number (0000001). */

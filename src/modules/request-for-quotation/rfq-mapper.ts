@@ -3,7 +3,7 @@ import { Rfq } from './entities/rfq.entity';
 import { RfqDocument } from './entities/rfq-document.entity';
 import { RfqItem } from './entities/rfq-item.entity';
 import { RfqVendor } from './entities/rfq-vendor.entity';
-import { RFQ_DEFAULT_CHECKLIST, RfqBidStatus, RfqChecklistSection, RfqDocumentSection, RfqItemSource, RfqVendorStatus } from './enums/rfq.enums';
+import { PRICE_FREE_TYPES, RFQ_DEFAULT_CHECKLIST, RfqBidStatus, RfqChecklistSection, RfqDocumentSection, RfqItemSource, RfqVendorStatus } from './enums/rfq.enums';
 import {
   RfqAcknowledgementResponseDto, RfqDocumentResponseDto, RfqListItemDto, RfqPermissionsDto, RfqResponseDto,
   RfqRevisionRefDto, RfqVendorEntryDto, RfqVendorResponseDetailDto,
@@ -172,6 +172,7 @@ export function toListItem(
     bidClosingDate: day(r.bidClosingDate),
     sealedBid: !!r.sealedBid,
     ndaScope: r.ndaScope ?? null,
+    pricesRequested: !(r.ndaScope && PRICE_FREE_TYPES.includes(r.ndaScope)),
     materialSource: r.materialSource ?? RfqItemSource.MATERIAL_REQUISITION,
     requisitions: (r.requisitions ?? []).slice().sort((a, b) => a.sequence - b.sequence).map((q) => ({
       requisitionId: q.requisitionId, mrNumber: q.mrNumber, shortDescription: shortDescriptions.get(q.requisitionId) ?? null,

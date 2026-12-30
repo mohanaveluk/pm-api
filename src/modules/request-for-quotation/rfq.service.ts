@@ -38,14 +38,14 @@ import { RfqChecklistItem } from './entities/rfq-checklist-item.entity';
 import { PDF_LUMP_SUM_PREFIX, RfqMaterialLinkService } from './rfq-material-link.service';
 import { RfqVendorDeviation } from './entities/rfq-vendor-deviation.entity';
 import {
-  BUYER_DOCUMENT_SECTIONS, RFQ_COMPLIANCE_EDITABLE_STATUSES, RFQ_DEFAULT_CHECKLIST, RFQ_DEFAULT_CONTENT,
+  BUYER_DOCUMENT_SECTIONS, RFQ_DEFAULT_CHECKLIST, RFQ_DEFAULT_CONTENT,
   RFQ_DEFAULT_INSTRUCTIONS, RFQ_DEFAULT_SUBJECT, RFQ_READER_ROLES, RFQ_RELEASED_STATUSES, RFQ_STATUS_TRANSITIONS,
   AVAILABLE_ITEM_SOURCES, PURCHASE_ORDER_SOURCE_MESSAGE, BUYER_COMMERCIAL_TERM_COLUMNS, BUYER_COMMERCIAL_TERMS_MESSAGE, RfqNdaScope as RfqTypeOfBid,
   RFQ_NUMBER_PATTERN, RFQ_RESERVING_STATUSES, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqItemSource, RfqStatus, RfqVendorStatus,
-  RfqNdaScope, SEALED_BID_TYPES, SEALED_BID_TYPE_MESSAGE,
+  PRICE_FREE_TYPES, RfqNdaScope, SEALED_BID_TYPES, SEALED_BID_TYPE_MESSAGE,
 } from './enums/rfq.enums';
 import {
-  CreateRfqDto, RfqChecklistTemplateItemDto, RfqComplianceDto, RfqDocumentDto, RfqItemDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto,
+  CreateRfqDto, ExtendRfqBidClosingDto, RfqChecklistTemplateItemDto, RfqComplianceDto, RfqDocumentDto, RfqItemDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto,
   RfqRequisitionOptionsQueryDto, RfqVendorOptionsQueryDto, UpdateRfqDto, UpdateRfqStatusDto,
 } from './dto/rfq-request.dto';
 import {
@@ -54,9 +54,10 @@ import {
   RfqVendorOptionDto,
 } from './dto/rfq-response.dto';
 import { RfqNotificationService } from './rfq-notification.service';
-import { RfqPdfService } from './rfq-pdf.service';
+import { RfqPdfContent, RfqPdfService } from './rfq-pdf.service';
 import { RfqAccessService, RfqActor, RfqViewer } from './rfq-access.service';
 import { addressOf, checklistTemplate, round, toListItem, toResponse, toVendorEntry } from './rfq-mapper';
+import { RfqVendorItemQuote } from './entities/rfq-vendor-item-quote.entity';
 import { AllocationExclusion, LineAllocation, RequisitionAllocationService } from './requisition-allocation.service';
 
 export type { RfqActor } from './rfq-access.service';
@@ -78,6 +79,31 @@ const TEXT_FIELDS = [
   'qualityRequirements', 'regulatoryCompliance', 'inspectionTesting', 'documentationRequirements',
   'additionalQualificationRequirements',
 ] as const;
+
+/** How the vendors see each text field named in an "RFQ changed" email. */
+const RFQ_TEXT_LABELS: Record<(typeof TEXT_FIELDS)[number], string> = {
+  subject: 'Subject', content: 'RFQ Letter', instructionsToBidders: 'Instructions to Bidders',
+  scopeDescription: 'Scope of Supply / Work', scopeQuantityNotes: 'Scope: quantity notes', deliveryLocation: 'Delivery location',
+  deliverySchedule: 'Delivery schedule', materialGradeStandards: 'Technical Specifications: material grade / standards',
+  designConditions: 'Technical Specifications: design conditions', dimensionalRequirements: 'Technical Specifications: dimensional requirements',
+  applicableCodes: 'Technical Specifications: applicable codes', qualityRequirements: 'Technical Specifications: quality requirements',
+  regulatoryCompliance: 'Technical Specifications: regulatory compliance', inspectionTesting: 'Technical Specifications: inspection and testing',
+  documentationRequirements: 'Technical Specifications: documentation requirements',
+  additionalQualificationRequirements: 'Additional qualification requirements',
+};
+
+/** The buyer's content of a revision before and after an edit (see RfqService.describeChanges). */
+export interface RfqSnapshot {
+  texts: Record<string, string | null>;
+  clientId: string | null;
+  bidClosingDate: string | null;
+  /** Price-schedule line id → quantity. */
+  items: Map<string, number>;
+  /** "section|url" of each buyer document. */
+  documents: string[];
+  checklist: string;
+  compliances: string;
+}
 
 /** Columns a new revision copies from the one it is made from. */
 const COPIED_COLUMNS = [
@@ -406,8 +432,13 @@ export class RfqService implements OnModuleInit {
       .addSelect(['rvv.id', 'rvv.vendorName'])
       .loadRelationCountAndMap('rfq.itemCount', 'rfq.items')
       .where('rfq.organizationId = :organizationId', { organizationId })
-      .andWhere('rfq.isDeleted = :no', { no: false })
-      .andWhere('rfq.isLatestRevision = :latest', { latest: true });
+      .andWhere('rfq.isDeleted = :no', { no: false });
+    // One row per RFQ (its latest revision); Show Superseded adds the revisions a newer one replaced.
+    if (query.includeSuperseded || status === RfqStatus.SUPERSEDED) {
+      qb.andWhere('(rfq.isLatestRevision = :latest OR rfq.status = :superseded)', { latest: true, superseded: RfqStatus.SUPERSEDED });
+    } else {
+      qb.andWhere('rfq.isLatestRevision = :latest', { latest: true });
+    }
 
     if (!RFQ_READER_ROLES.includes(actor.role)) qb.andWhere('rfq.createdBy = :me', { me: actor.email });
     if (status) qb.andWhere('rfq.status = :status', { status });
@@ -434,7 +465,7 @@ export class RfqService implements OnModuleInit {
     } else {
       qb.orderBy(SORT_COLUMNS[sortBy] ?? SORT_COLUMNS.createdAt, order);
     }
-    qb.addOrderBy('req.sequence', 'ASC');
+    qb.addOrderBy('rfq.rfqNumber', 'ASC').addOrderBy('rfq.revisionNo', 'DESC').addOrderBy('req.sequence', 'ASC');
 
     const [rows, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
     const shortDescriptions = await this.mrShortDescriptions(rows.flatMap((r) => (r.requisitions ?? []).map((q) => q.requisitionId)));
@@ -460,9 +491,11 @@ export class RfqService implements OnModuleInit {
       .where('rfq.organizationId = :organizationId', { organizationId })
       .andWhere('rfq.isDeleted = :no', { no: false })
       .andWhere('rfq.status <> :draft', { draft: RfqStatus.DRAFT });
-    if (query.vendorStatus) qb.andWhere('rv.status = :vs', { vs: query.vendorStatus });
-    if (query.acknowledgedOnly) {
-      qb.andWhere('rv.status IN (:...acknowledged)', { acknowledged: [RfqVendorStatus.ACKNOWLEDGED, RfqVendorStatus.RESPONDED] });
+    if (query.vendorStatus?.length) qb.andWhere('rv.status IN (:...vs)', { vs: query.vendorStatus });
+    // Revisions replaced by a newer one are hidden unless asked for (they can no longer be quoted on).
+    if (!query.includeSuperseded) qb.andWhere('rfq.status <> :superseded', { superseded: RfqStatus.SUPERSEDED });
+    if (query.forQuotation) {
+      qb.andWhere('rv.status IN (:...quotable)', { quotable: [RfqVendorStatus.ISSUED, RfqVendorStatus.ACKNOWLEDGED, RfqVendorStatus.RESPONDED] });
     }
     const term = search?.trim();
     if (term) {
@@ -474,9 +507,9 @@ export class RfqService implements OnModuleInit {
     return {
       items: rows.map((r) => {
         const own = r.vendors?.[0];
-        return toListItem(r, (r as unknown as { itemCount: number }).itemCount ?? 0, new Map(), {
+        return RfqService.maskedForVendor(toListItem(r, (r as unknown as { itemCount: number }).itemCount ?? 0, new Map(), {
           myStatus: own?.status ?? null, myRfqVendorId: own?.id ?? null,
-        });
+        }));
       }),
       total, page, limit, totalPages: Math.ceil(total / limit),
     };
@@ -555,17 +588,31 @@ export class RfqService implements OnModuleInit {
       latestRevisionId: latest?.id ?? (rfq.isLatestRevision ? rfq.id : null),
       latestRevisionNo: latest?.revisionNo ?? rfq.revisionNo,
       history,
-      permissions: this.permissionsFor(rfq, viewer, own, actor, viewer === 'VENDOR' && !!own && rfq.sealedBid ? await this.bidsOpened(rfq.id) : false),
+      permissions: this.permissionsFor(rfq, viewer, own, actor,
+        rfq.sealedBid && rfq.status === RfqStatus.ISSUED && (viewer === 'BUYER' || (viewer === 'VENDOR' && !!own)) ? await this.bidsOpened(rfq.id) : false),
     });
     // Sealed bid: until the authorized quorum has opened the bids of this
     // revision, the company sees who responded but not one price (screens,
     // PDF, shares). The opening releases only the vendors the authorizers chose;
     // the others stay sealed on this revision. A vendor always sees its own prices.
-    if (!internal) return response;
+    if (!internal) return RfqService.maskedForVendor(response);
     const sealed = await this.sealedVendorIds(rfq);
     response.bidsSealed = sealed === 'ALL';
     response.sealedVendorIds = sealed === 'ALL' ? response.vendors.map((v) => v.id) : [...sealed];
     return response.sealedVendorIds.length ? RfqService.withoutVendorPrices(response, new Set(response.sealedVendorIds)) : response;
+  }
+
+  /** Prices are quoted on every RFQ type but Technical. */
+  static pricesRequested(ndaScope: RfqNdaScope | null | undefined): boolean {
+    return !(ndaScope && PRICE_FREE_TYPES.includes(ndaScope));
+  }
+
+  /**
+   * What a vendor account receives: never the Sealed Bid flag or the RFQ Type
+   * (pricesRequested tells its screen whether to ask for prices).
+   */
+  static maskedForVendor<T extends { sealedBid: boolean | null; ndaScope: RfqNdaScope | null; pricesRequested: boolean }>(dto: T): T {
+    return { ...dto, sealedBid: null, ndaScope: null, pricesRequested: RfqService.pricesRequested(dto.ndaScope) };
   }
 
   /** A bid opening session has opened this revision's bids: no quotation can be submitted or changed any more. */
@@ -583,7 +630,8 @@ export class RfqService implements OnModuleInit {
    * "Over" means over everywhere (UTC−12), like the closing-date check itself.
    */
   static quotationLock(rfq: Pick<Rfq, 'bidClosingDate'>, own: Pick<RfqVendor, 'status'>, opened: boolean, now = new Date()): string | null {
-    if (opened) return 'The bids have been opened — quotations can no longer be submitted or changed.';
+    // Worded for the vendor: it never learns whether the RFQ was sealed.
+    if (opened) return 'Quotations for this RFQ are closed — they can no longer be submitted or changed.';
     const closed = !!rfq.bidClosingDate && String(rfq.bidClosingDate).slice(0, 10) < earliestToday(now);
     if (closed && own.status === RfqVendorStatus.RESPONDED) {
       return 'The bid closing date has passed — a submitted quotation can no longer be changed.';
@@ -598,7 +646,7 @@ export class RfqService implements OnModuleInit {
    * bid, or a draft: nobody.
    */
 
-  private async sealedVendorIds(rfq: Rfq): Promise<'ALL' | Set<string>> {
+  async sealedVendorIds(rfq: Rfq): Promise<'ALL' | Set<string>> {
     if (!rfq.sealedBid || rfq.status === RfqStatus.DRAFT) return new Set();
     try {
       const rows: Array<{ selectedVendorIds: unknown }> = await this.dataSource.query(
@@ -641,7 +689,8 @@ export class RfqService implements OnModuleInit {
    * prices stay hidden exactly as on screen. A vendor always gets its own copy.
    */
   async pdf(
-    organizationId: string, id: string, actor: RfqActor, options: { rfqVendorId?: string | null; withResponse?: boolean } = {},
+    organizationId: string, id: string, actor: RfqActor,
+    options: { rfqVendorId?: string | null; withResponse?: boolean; content?: RfqPdfContent } = {},
   ): Promise<{ fileName: string; buffer: Buffer; rfq: RfqResponseDto }> {
     const full = await this.findOne(organizationId, id, actor);
     if (full.status === RfqStatus.DRAFT) throw new ConflictException('A draft RFQ cannot be downloaded — issue it first.');
@@ -661,9 +710,10 @@ export class RfqService implements OnModuleInit {
     const org = await this.dataSource.getRepository(Organization).findOne({
       where: { id: organizationId }, select: { id: true, organizationName: true },
     });
-    const buffer = await this.pdfService.render(rfq, org?.organizationName ?? null, { vendorCopy: !!forVendor });
+    const content: RfqPdfContent = options.content === 'quotation' ? 'quotation' : 'full';
+    const buffer = await this.pdfService.render(rfq, org?.organizationName ?? null, { vendorCopy: !!forVendor, content });
     this.logger.log(`RFQ ${rfq.rfqNumber} Rev ${rfq.revisionNo} downloaded as PDF by ${actor.email}${vendorName ? ` (copy for ${vendorName})` : ''}`, RfqService.name);
-    return { fileName: this.pdfService.fileName(rfq, vendorName), buffer, rfq };
+    return { fileName: this.pdfService.fileName(rfq, vendorName, content), buffer, rfq };
   }
 
   // ── Buyer: create / update ───────────────────────────────────────
@@ -758,15 +808,13 @@ export class RfqService implements OnModuleInit {
     const rfq = await this.loadOrThrow(organizationId, id, { requisitions: true, compliances: true });
     this.assertLatest(rfq);
     const draft = rfq.status === RfqStatus.DRAFT;
-    if (!draft) {
-      const others = Object.keys(dto).filter((k) => k !== 'compliances' && (dto as Record<string, unknown>)[k] !== undefined);
-      if (others.length || !RFQ_COMPLIANCE_EDITABLE_STATUSES.includes(rfq.status)) {
-        throw new ConflictException(
-          RFQ_COMPLIANCE_EDITABLE_STATUSES.includes(rfq.status)
-            ? 'This revision has been issued — only its compliance requirements can still change. Create a New Version to change anything else.'
-            : `This revision is ${rfq.status.toLowerCase()} and can no longer change.`,
-        );
-      }
+    // An issued revision is changed in place until its bid closing date (never after the opening):
+    // the vendors are told what changed, and submitted quotations stay valid.
+    const live = rfq.status === RfqStatus.ISSUED;
+    if (!draft && !live) throw new ConflictException(`This revision is ${rfq.status.toLowerCase()} and can no longer change.`);
+    if (live) {
+      await this.assertOpenForChanges(rfq);
+      RfqService.assertIssuedLocks(rfq, dto);
     }
 
     const projectId = dto.projectId ?? rfq.projectId;
@@ -796,7 +844,7 @@ export class RfqService implements OnModuleInit {
     const requisitionIds = dto.requisitionIds ?? rfq.requisitions.map((r) => r.requisitionId);
     const requisitions = await this.assertRequisitions(organizationId, requisitionIds, project.id);
     const typeOfBid = dto.ndaScope !== undefined ? dto.ndaScope : rfq.ndaScope;
-    if (draft && (dto.items !== undefined || dto.requisitionIds !== undefined || dto.materialSource !== undefined)) {
+    if ((draft || live) && (dto.items !== undefined || dto.requisitionIds !== undefined || dto.materialSource !== undefined)) {
       this.assertSource(materialSource, requisitions.length, dto.items ?? [], typeOfBid ?? null);
     } else if (draft) {
       this.assertSourceType(materialSource, typeOfBid ?? null);
@@ -809,9 +857,13 @@ export class RfqService implements OnModuleInit {
     const documents = dto.documents !== undefined ? this.resolveDocuments(dto.documents, requisitions) : null;
     const checklist = dto.checklist !== undefined ? RfqService.resolveChecklist(dto.checklist) : null;
 
+    let changes: string[] = [];
+    let previousBidClosingDate: string | null = null;
+    let addedVendors: RfqVendor[] = [];
     await this.dataSource.transaction(async (manager) => {
-      if (draft) {
-        const rfqNumber = dto.rfqNumber !== undefined && rfq.revisionNo === 0 ? (blank(dto.rfqNumber) ?? rfq.rfqNumber) : rfq.rfqNumber;
+      const before = live ? await this.snapshot(manager, rfq.id) : null;
+      if (draft || live) {
+        const rfqNumber = draft && dto.rfqNumber !== undefined && rfq.revisionNo === 0 ? (blank(dto.rfqNumber) ?? rfq.rfqNumber) : rfq.rfqNumber;
         if (rfqNumber !== rfq.rfqNumber) {
           await this.assertNumberFree(manager, organizationId, rfqNumber, rfq.masterId);
           if (rfq.masterId) await manager.update(RfqMaster, { id: rfq.masterId }, { rfqNumber });
@@ -839,13 +891,20 @@ export class RfqService implements OnModuleInit {
           where: { rfqId: rfq.id, section: RfqDocumentSection.MATERIAL_LIST },
           select: { id: true, documentUrl: true, section: true, fileName: true, mimeType: true },
         }), actor);
-        await manager.delete(RfqItem, { rfqId: rfq.id });
-        await this.writeItems(manager, rfq, items);
+        if (live) {
+          // Kept lines keep their id (and the vendors' prices on them); the quantities are reserved again.
+          await this.reserveItems(manager, rfq, items);
+          await this.writeItemsInPlace(manager, rfq, items);
+        } else {
+          await manager.delete(RfqItem, { rfqId: rfq.id });
+          await this.writeItems(manager, rfq, items);
+        }
       }
       if (compliances) await this.writeCompliances(manager, rfq, compliances, requisitions, existing ?? []);
       if (checklist) {
         await manager.delete(RfqChecklistItem, { rfqId: rfq.id });
         await this.writeChecklist(manager, rfq, checklist);
+        if (live) await this.syncVendorChecklists(manager, rfq);
       }
       if (documents) {
         await manager.createQueryBuilder().delete().from(RfqDocument)
@@ -854,17 +913,320 @@ export class RfqService implements OnModuleInit {
           }).execute();
         await this.writeDocuments(manager, rfq, documents, actor.email);
       }
-      if (vendors) {
+      if (vendors && live) {
+        addedVendors = await this.addVendorsToIssued(manager, rfq, vendors);
+      } else if (vendors) {
         // A draft's vendors have not been sent anything: the list is simply replaced.
         await manager.delete(RfqVendor, { rfqId: rfq.id });
         await this.writeVendors(manager, rfq, vendors);
       }
-      if (!draft) {
-        await this.record(manager, rfq, actor, WorkflowAction.UPDATED, rfq.status, rfq.status, { changed: ['compliances'] });
+      if (live && before) {
+        const after = await this.snapshot(manager, rfq.id);
+        changes = RfqService.describeChanges(before, after);
+        if (before.bidClosingDate !== after.bidClosingDate) previousBidClosingDate = before.bidClosingDate;
+        if (changes.length || addedVendors.length) {
+          await this.record(manager, rfq, actor, WorkflowAction.UPDATED, rfq.status, rfq.status, {
+            changed: changes, vendorsAdded: addedVendors.map((v) => v.vendor?.vendorName ?? v.vendorId),
+            ...(previousBidClosingDate ? { bidClosingDate: { from: previousBidClosingDate, to: after.bidClosingDate } } : {}),
+          });
+        }
       }
     }).catch((err) => this.rethrow(err, 'update'));
 
+    if (live) {
+      this.logger.log(`RFQ ${rfq.rfqNumber} Rev ${rfq.revisionNo} changed after issue by ${actor.email}: ${changes.join('; ') || 'no content change'}`
+        + (addedVendors.length ? ` — ${addedVendors.length} vendor(s) added` : ''), RfqService.name);
+      // New vendors get the RFQ email; the others are told what changed (never who else was invited).
+      if (addedVendors.length) {
+        void this.deliverVendorEmails(organizationId, rfq.id, actor).catch((err) => this.logEmailFailure(rfq, err));
+      }
+      if (changes.length) {
+        void this.notifyVendorsOfChange(organizationId, rfq.id, actor, { changes, previousBidClosingDate }, addedVendors.map((v) => v.id))
+          .catch((err) => this.logEmailFailure(rfq, err));
+      }
+    }
     return this.findOne(organizationId, id, actor);
+  }
+
+  /**
+   * Extends the bid closing date of the issued revision (BID-001): any number
+   * of times until the bids are opened, with a reason; the history keeps the
+   * old and new date, who and why, and every vendor is emailed.
+   */
+  async extendBidClosing(organizationId: string, id: string, dto: ExtendRfqBidClosingDto, actor: RfqActor): Promise<RfqResponseDto> {
+    this.access.assertBuyer(actor);
+    const rfq = await this.loadOrThrow(organizationId, id);
+    this.assertLatest(rfq);
+    if (rfq.status !== RfqStatus.ISSUED) throw new ConflictException('Only an issued revision has a bid closing date to extend.');
+    if (rfq.sealedBid && (await this.bidsOpened(rfq.id))) {
+      throw new ConflictException('The bids have been opened — the bid closing date can no longer change. Create a New Version instead.');
+    }
+    const next = dto.bidClosingDate.slice(0, 10);
+    const current = rfq.bidClosingDate ? String(rfq.bidClosingDate).slice(0, 10) : null;
+    this.assertBidClosing(next);
+    if (current && next <= current) throw new BadRequestException(`The new bid closing date must be later than the current one (${current}).`);
+    const reason = dto.reason.trim();
+    if (!reason) throw new BadRequestException('Enter the reason for the extension');
+    await this.dataSource.transaction(async (manager) => {
+      await manager.update(Rfq, { id: rfq.id }, { bidClosingDate: next, updatedBy: actor.email });
+      rfq.bidClosingDate = next;
+      await this.record(manager, rfq, actor, WorkflowAction.UPDATED, rfq.status, rfq.status, {
+        changed: ['bidClosingDate'], bidClosingDate: { from: current, to: next }, bidClosingExtended: true, reason,
+      });
+    }).catch((err) => this.rethrow(err, 'extendBidClosing'));
+    this.logger.log(`RFQ ${rfq.rfqNumber} Rev ${rfq.revisionNo}: bid closing date ${current ?? '—'} → ${next} by ${actor.email}`, RfqService.name);
+    void this.notifyVendorsOfChange(organizationId, rfq.id, actor, {
+      changes: [`Bid closing date extended to ${next}`], previousBidClosingDate: current, reason,
+    }).catch((err) => this.logEmailFailure(rfq, err));
+    return this.findOne(organizationId, id, actor);
+  }
+
+  private logEmailFailure(rfq: Pick<Rfq, 'rfqNumber'>, err: unknown): void {
+    this.logger.error(`RFQ ${rfq.rfqNumber}: sending vendor emails failed: ${err instanceof Error ? err.message : String(err)}`,
+      err instanceof Error ? err.stack : String(err));
+  }
+
+  // ── Changing an issued revision ──────────────────────────────────
+
+  /** True once the bid closing day has ended (the backend's calendar, never the browser's). */
+  static closingPassed(rfq: Pick<Rfq, 'bidClosingDate'>, now = new Date()): boolean {
+    return !!rfq.bidClosingDate && String(rfq.bidClosingDate).slice(0, 10) < earliestToday(now);
+  }
+
+  /** An issued revision changes in place only until its bid closing date, and never after the opening. */
+  private async assertOpenForChanges(rfq: Rfq): Promise<void> {
+    if (rfq.sealedBid && (await this.bidsOpened(rfq.id))) {
+      throw new ConflictException('The bids of this revision have been opened — it can no longer change. Create a New Version to change it.');
+    }
+    if (RfqService.closingPassed(rfq)) {
+      throw new ConflictException('The bid closing date has passed — this revision can no longer change. Extend the bid closing date, or create a New Version.');
+    }
+  }
+
+  /** What stays fixed once a revision is issued (a New Version changes these). */
+  static assertIssuedLocks(rfq: Pick<Rfq, 'projectId' | 'sealedBid' | 'ndaScope' | 'materialSource' | 'rfqNumber'>, dto: UpdateRfqDto): void {
+    const locked: string[] = [];
+    if (dto.projectId !== undefined && dto.projectId !== rfq.projectId) locked.push('the project');
+    if (dto.sealedBid !== undefined && dto.sealedBid !== rfq.sealedBid) locked.push('Sealed Bid');
+    if (dto.ndaScope !== undefined && dto.ndaScope !== rfq.ndaScope) locked.push('the RFQ Type');
+    if (dto.materialSource !== undefined && dto.materialSource !== (rfq.materialSource ?? RfqItemSource.MATERIAL_REQUISITION)) locked.push('the material source');
+    if (dto.rfqNumber != null && blank(dto.rfqNumber) && blank(dto.rfqNumber) !== rfq.rfqNumber) locked.push('the RFQ number');
+    if (dto.vendorIds !== undefined && !dto.vendorIds.length) locked.push('the vendors it was sent to');
+    if (locked.length) {
+      throw new BadRequestException(`Once the RFQ is issued, ${locked.join(', ')} cannot change — create a New Version instead.`);
+    }
+  }
+
+  /** The buyer's content of a revision, to tell the vendors what an edit changed. */
+  private async snapshot(manager: EntityManager, rfqId: string): Promise<RfqSnapshot> {
+    const r = await manager.findOneOrFail(Rfq, { where: { id: rfqId } });
+    const items = await manager.find(RfqItem, { where: { rfqId }, select: { id: true, rfqQuantity: true } });
+    const docs = await manager.find(RfqDocument, {
+      where: { rfqId, rfqVendorId: IsNull() }, select: { id: true, section: true, documentUrl: true },
+    });
+    const checklist = await manager.find(RfqChecklistItem, { where: { rfqId }, order: { sequence: 'ASC' }, select: { id: true, label: true, section: true } });
+    const compliances = await manager.find(RfqCompliance, { where: { rfqId }, order: { sequence: 'ASC' }, select: { id: true, requirement: true } });
+    return {
+      texts: Object.fromEntries(TEXT_FIELDS.map((k) => [k, (r as unknown as Record<string, string | null>)[k] ?? null])),
+      clientId: r.clientId ?? null,
+      bidClosingDate: r.bidClosingDate ? String(r.bidClosingDate).slice(0, 10) : null,
+      items: new Map(items.map((i) => [i.id, Number(i.rfqQuantity)])),
+      documents: docs.filter((d) => BUYER_DOCUMENT_SECTIONS.includes(d.section)).map((d) => `${d.section}|${d.documentUrl}`),
+      checklist: checklist.map((c) => `${c.section}|${c.label}`).join('\n'),
+      compliances: compliances.map((c) => c.requirement).join('\n'),
+    };
+  }
+
+  /** "What changed", in the words the vendors see. Vendors added are never listed (they are confidential). */
+  static describeChanges(before: RfqSnapshot, after: RfqSnapshot): string[] {
+    const out: string[] = [];
+    for (const key of TEXT_FIELDS) {
+      if ((before.texts[key] ?? '') !== (after.texts[key] ?? '')) out.push(RFQ_TEXT_LABELS[key]);
+    }
+    if (before.clientId !== after.clientId) out.push('Client');
+    if (before.bidClosingDate !== after.bidClosingDate) out.push(`Bid closing date: ${before.bidClosingDate ?? '—'} → ${after.bidClosingDate ?? '—'}`);
+    const added = [...after.items.keys()].filter((id) => !before.items.has(id)).length;
+    const removed = [...before.items.keys()].filter((id) => !after.items.has(id)).length;
+    const requantified = [...after.items].filter(([id, q]) => before.items.has(id) && before.items.get(id) !== q).length;
+    const parts = [
+      added ? `${added} line${added === 1 ? '' : 's'} added` : '',
+      removed ? `${removed} line${removed === 1 ? '' : 's'} removed` : '',
+      requantified ? `${requantified} quantit${requantified === 1 ? 'y' : 'ies'} changed` : '',
+    ].filter(Boolean);
+    if (parts.length) out.push(`Price Schedule: ${parts.join(', ')}`);
+    const docsAdded = after.documents.filter((d) => !before.documents.includes(d)).length;
+    const docsRemoved = before.documents.filter((d) => !after.documents.includes(d)).length;
+    if (docsAdded || docsRemoved) {
+      out.push(`Documents: ${[docsAdded ? `${docsAdded} added` : '', docsRemoved ? `${docsRemoved} removed` : ''].filter(Boolean).join(', ')}`);
+    }
+    if (before.checklist !== after.checklist) out.push('Checklist');
+    if (before.compliances !== after.compliances) out.push('Compliance requirements');
+    return out;
+  }
+
+  /** The requisition quantities of an issued revision, reserved again after an edit (this RFQ's own reservation excluded). */
+  private async reserveItems(manager: EntityManager, rfq: Rfq, items: Awaited<ReturnType<RfqService['resolveItems']>>): Promise<void> {
+    const lines = items.filter((i) => i.requisitionItemId);
+    await this.allocation.reserve(manager, rfq.organizationId, lines.map((i) => ({
+      requisitionItemId: i.requisitionItemId!,
+      quantity: Number(i.rfqQuantity),
+      label: `${i.mrNumber} line ${i.lineNumber} (${i.itemCode})`,
+    })), { rfqId: rfq.id, masterId: rfq.masterId });
+  }
+
+  /** Matches a price-schedule line across saves: the requisition line, the material, or the uploaded line's text. */
+  static itemKey(i: { source?: RfqItemSource | null; requisitionItemId?: string | null; materialId?: string | null; itemCode?: string | null; description?: string | null; uom?: string | null }): string {
+    const norm = (v: string | null | undefined) => (v ?? '').trim().toLowerCase();
+    if (i.source === RfqItemSource.FILE_UPLOAD) return `F|${norm(i.itemCode)}|${norm(i.description)}|${norm(i.uom)}`;
+    if (i.source === RfqItemSource.MATERIAL_MASTER) return `M|${i.materialId}`;
+    return `R|${i.requisitionItemId}`;
+  }
+
+  /**
+   * Writes the price schedule of an issued revision in place: kept lines keep
+   * their id, so the vendors' prices on them survive (totals follow a new
+   * quantity); removed lines go with their prices; new lines are added.
+   */
+  private async writeItemsInPlace(manager: EntityManager, rfq: Rfq, items: Awaited<ReturnType<RfqService['resolveItems']>>): Promise<void> {
+    const existing = await manager.find(RfqItem, { where: { rfqId: rfq.id }, order: { lineNumber: 'ASC' } });
+    const pool = new Map<string, RfqItem[]>();
+    for (const e of existing) {
+      const key = RfqService.itemKey(e);
+      pool.set(key, [...(pool.get(key) ?? []), e]);
+    }
+    const kept = new Set<string>();
+    for (const item of items) {
+      const match = pool.get(RfqService.itemKey(item))?.shift();
+      if (!match) {
+        await manager.save(RfqItem, manager.create(RfqItem, { ...item, organizationId: rfq.organizationId, rfqId: rfq.id }));
+        continue;
+      }
+      kept.add(match.id);
+      await manager.save(RfqItem, manager.create(RfqItem, { ...item, id: match.id, organizationId: rfq.organizationId, rfqId: rfq.id }));
+      if (Number(match.rfqQuantity) !== Number(item.rfqQuantity)) {
+        const quotes = await manager.find(RfqVendorItemQuote, { where: { rfqItemId: match.id } });
+        for (const q of quotes) {
+          if (q.unitPrice == null) continue;
+          const total = round(Number(q.unitPrice) * Number(item.rfqQuantity), 2);
+          await manager.update(RfqVendorItemQuote, { id: q.id }, {
+            totalPrice: total, totalPriceUsd: q.exchangeRate != null ? round(total * Number(q.exchangeRate), 2) : q.totalPriceUsd,
+          });
+        }
+      }
+    }
+    const removed = existing.filter((e) => !kept.has(e.id)).map((e) => e.id);
+    if (removed.length) await manager.delete(RfqItem, { id: In(removed) });
+  }
+
+  /** The vendors' checklists follow the buyer's: answers to kept items stay, removed items go, new items are added. */
+  private async syncVendorChecklists(manager: EntityManager, rfq: Rfq): Promise<void> {
+    const template = checklistTemplate({ checklist: await manager.find(RfqChecklistItem, { where: { rfqId: rfq.id } }) });
+    const rows = await manager.find(RfqVendor, { where: { rfqId: rfq.id }, select: { id: true, status: true } });
+    for (const v of rows.filter((x) => x.status !== RfqVendorStatus.INVITED)) {
+      const current = await manager.find(RfqVendorChecklistItem, { where: { rfqVendorId: v.id } });
+      const byKey = new Map(current.map((c) => [c.key, c]));
+      const wanted = new Set(template.map((t) => t.key));
+      const gone = current.filter((c) => !wanted.has(c.key)).map((c) => c.id);
+      if (gone.length) await manager.delete(RfqVendorChecklistItem, { id: In(gone) });
+      for (const [index, t] of template.entries()) {
+        const have = byKey.get(t.key);
+        if (have) await manager.update(RfqVendorChecklistItem, { id: have.id }, { section: t.section, label: t.label, sequence: index + 1 });
+        else {
+          await manager.save(RfqVendorChecklistItem, manager.create(RfqVendorChecklistItem, {
+            organizationId: rfq.organizationId, rfqVendorId: v.id, section: t.section, key: t.key, label: t.label, sequence: index + 1,
+            provided: null, reason: null,
+          }));
+        }
+      }
+    }
+  }
+
+  /**
+   * Vendors added to an issued revision: each gets its own row (issued, email
+   * pending), its checklist and deviations. A vendor already sent the RFQ
+   * cannot be taken off it.
+   */
+  private async addVendorsToIssued(manager: EntityManager, rfq: Rfq, vendors: Vendor[]): Promise<RfqVendor[]> {
+    const existing = await manager.find(RfqVendor, { where: { rfqId: rfq.id }, relations: { vendor: true } });
+    const wanted = new Set(vendors.map((v) => v.id));
+    const dropped = existing.filter((e) => !wanted.has(e.vendorId));
+    if (dropped.length) {
+      const names = dropped.map((d) => d.vendor?.vendorName ?? d.vendorId).join(', ');
+      throw new BadRequestException(`${names} ${dropped.length === 1 ? 'has' : 'have'} already been sent this RFQ and cannot be removed.`);
+    }
+    const have = new Set(existing.map((e) => e.vendorId));
+    const added = vendors.filter((v) => !have.has(v.id));
+    for (const v of added) {
+      if (!v.email) throw new BadRequestException(`Add an email address to vendor ${v.vendorName} in the Vendor Master before adding it`);
+    }
+    if (!added.length) return [];
+    const checklistItems = checklistTemplate({ checklist: await manager.find(RfqChecklistItem, { where: { rfqId: rfq.id } }) });
+    const mrDeviations = await this.requisitionDeviations(manager, rfq.id);
+    let sequence = Math.max(0, ...existing.map((e) => e.sequence ?? 0));
+    const now = new Date();
+    const rows: RfqVendor[] = [];
+    for (const v of added) {
+      const row = await manager.save(RfqVendor, manager.create(RfqVendor, {
+        organizationId: rfq.organizationId, rfqId: rfq.id, vendorId: v.id, sequence: ++sequence,
+        status: RfqVendorStatus.ISSUED, issuedAt: now, emailStatus: RfqEmailStatus.PENDING, emailTo: v.email,
+      }));
+      await this.seedVendorAnswers(manager, rfq.organizationId, row.id, checklistItems, mrDeviations);
+      row.vendor = v;
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  private async requisitionDeviations(manager: EntityManager, rfqId: string): Promise<MaterialRequisitionDeviation[]> {
+    const links = await manager.find(RfqRequisition, { where: { rfqId }, select: { id: true, requisitionId: true } });
+    return links.length
+      ? manager.find(MaterialRequisitionDeviation, { where: { requisitionId: In(links.map((r) => r.requisitionId)) }, order: { sequence: 'ASC' } })
+      : [];
+  }
+
+  /** A vendor's checklist (as the buyer left it) and its deviations (from the requisitions), when the RFQ is sent to it. */
+  private async seedVendorAnswers(
+    manager: EntityManager, organizationId: string, rfqVendorId: string,
+    checklistItems: ReturnType<typeof checklistTemplate>, mrDeviations: MaterialRequisitionDeviation[],
+  ): Promise<void> {
+    await manager.delete(RfqVendorChecklistItem, { rfqVendorId });
+    for (const [index, c] of checklistItems.entries()) {
+      await manager.save(RfqVendorChecklistItem, manager.create(RfqVendorChecklistItem, {
+        organizationId, rfqVendorId, section: c.section, key: c.key, label: c.label, sequence: index + 1,
+        provided: null, reason: null,
+      }));
+    }
+    await manager.delete(RfqVendorDeviation, { rfqVendorId });
+    for (const [index, d] of mrDeviations.entries()) {
+      await manager.save(RfqVendorDeviation, manager.create(RfqVendorDeviation, {
+        organizationId, rfqVendorId, category: RfqDeviationCategory.TECHNICAL, sequence: index + 1,
+        sourceDeviationId: d.id, clauseNo: d.clauseNo, rfqRequirement: d.rfqRequirement,
+        vendorDeviation: !!d.vendorDeviation, justification: d.justification ?? null,
+      }));
+    }
+  }
+
+  /** Each vendor already sent the RFQ (not declined, not `skip`) is emailed what changed. */
+  async notifyVendorsOfChange(
+    organizationId: string, rfqId: string, actor: RfqActor,
+    change: { changes: string[]; previousBidClosingDate?: string | null; reason?: string | null }, skip: string[] = [],
+  ): Promise<void> {
+    const rfq = await this.rfqRepo.findOne({
+      where: { id: rfqId, organizationId },
+      relations: { project: true, client: true, requisitions: true, items: true, vendors: { vendor: { addresses: true } } },
+      relationLoadStrategy: 'query',
+    });
+    if (!rfq) return;
+    const response = toResponse(rfq, {
+      visibleVendors: [], shortDescriptions: new Map(), revisions: [], latestRevisionId: null,
+      latestRevisionNo: rfq.revisionNo, history: [], permissions: null,
+    });
+    const told = [RfqVendorStatus.ISSUED, RfqVendorStatus.ACKNOWLEDGED, RfqVendorStatus.RESPONDED];
+    for (const v of rfq.vendors.filter((x) => told.includes(x.status) && !skip.includes(x.id))) {
+      await this.notifier.changed(response, toVendorEntry(v), organizationId, { userId: actor.userId, email: actor.email }, {
+        ...change, submitted: v.status === RfqVendorStatus.RESPONDED,
+      });
+    }
   }
 
   // ── Revisions ────────────────────────────────────────────────────
@@ -1012,21 +1374,7 @@ export class RfqService implements OnModuleInit {
           status: RfqVendorStatus.ISSUED, issuedAt: now, emailStatus: RfqEmailStatus.PENDING, emailTo: v.vendor.email,
           emailError: null,
         });
-        await manager.delete(RfqVendorChecklistItem, { rfqVendorId: v.id });
-        for (const [index, c] of checklistItems.entries()) {
-          await manager.save(RfqVendorChecklistItem, manager.create(RfqVendorChecklistItem, {
-            organizationId, rfqVendorId: v.id, section: c.section, key: c.key, label: c.label, sequence: index + 1,
-            provided: null, reason: null,
-          }));
-        }
-        await manager.delete(RfqVendorDeviation, { rfqVendorId: v.id });
-        for (const [index, d] of mrDeviations.entries()) {
-          await manager.save(RfqVendorDeviation, manager.create(RfqVendorDeviation, {
-            organizationId, rfqVendorId: v.id, category: RfqDeviationCategory.TECHNICAL, sequence: index + 1,
-            sourceDeviationId: d.id, clauseNo: d.clauseNo, rfqRequirement: d.rfqRequirement,
-            vendorDeviation: !!d.vendorDeviation, justification: d.justification ?? null,
-          }));
-        }
+        await this.seedVendorAnswers(manager, organizationId, v.id, checklistItems, mrDeviations);
       }
       // Older revisions become read-only history (their responses with them).
       if (rfq.masterId) {
@@ -1179,11 +1527,16 @@ export class RfqService implements OnModuleInit {
     const vendor = viewer === 'VENDOR' && !!own;
     const open = rfq.status === RfqStatus.ISSUED;
     const quotationLock = vendor && open ? RfqService.quotationLock(rfq, own!, opened) : null;
+    // The buyer changes an issued revision in place until its bid closing date (not after the opening).
+    const changeable = rfq.status === RfqStatus.DRAFT || (open && !opened && !RfqService.closingPassed(rfq));
     return {
       viewer,
-      canEditBuyer: buyer && latest && rfq.status === RfqStatus.DRAFT,
-      canEditCompliance: buyer && latest && RFQ_COMPLIANCE_EDITABLE_STATUSES.includes(rfq.status),
-      canEditVendor: vendor && open && !quotationLock && [RfqVendorStatus.ACKNOWLEDGED, RfqVendorStatus.RESPONDED].includes(own!.status),
+      canEditBuyer: buyer && latest && changeable,
+      canEditCompliance: buyer && latest && changeable,
+      canExtendClosing: buyer && latest && open && !opened,
+      // Acknowledgement is optional: an issued vendor can go straight to its quotation.
+      canEditVendor: vendor && open && !quotationLock
+        && [RfqVendorStatus.ISSUED, RfqVendorStatus.ACKNOWLEDGED, RfqVendorStatus.RESPONDED].includes(own!.status),
       quotationLock,
       canAcknowledge: vendor && open && own!.status === RfqVendorStatus.ISSUED,
       canIssue: buyer && latest && rfq.status === RfqStatus.DRAFT,
@@ -1686,7 +2039,7 @@ export class RfqService implements OnModuleInit {
     return new Map(rows.map((r) => [r.id, r.shortDescription ?? null]));
   }
 
-  private async record(
+  async record(
     manager: EntityManager, rfq: Rfq, actor: RfqActor, action: WorkflowAction,
     fromStatus: string | null, toStatus: string | null, metadata: Record<string, unknown> | null,
   ): Promise<void> {
