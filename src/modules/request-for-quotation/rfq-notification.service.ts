@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { EmailService } from 'src/shared/email/email.service';
 import { EmailType } from 'src/shared/email/enums/email.enums';
 import {
-  rfqIssuedSubject, rfqIssuedTemplate, rfqResponseSharedSubject, rfqResponseSharedTemplate, rfqResponseSubmittedSubject,
+  RfqBidEvaluationData, rfqBidEvaluationSubject, rfqBidEvaluationTemplate,
+  rfqChangedSubject, rfqChangedTemplate, rfqIssuedSubject, rfqIssuedTemplate, rfqResponseSharedSubject, rfqResponseSharedTemplate, rfqResponseSubmittedSubject,
   rfqResponseSubmittedTemplate,
 } from 'src/shared/email/templates/rfq-issued-template';
 import { CustomLoggerService } from '../logger/custom-logger.service';
@@ -63,8 +64,6 @@ export class RfqNotificationService {
       requisitions: rfq.requisitions.map((r) => r.mrNumber),
       issueDate: rfq.issueDate,
       bidClosingDate: rfq.bidClosingDate,
-      sealedBid: rfq.sealedBid,
-      ndaScope: rfq.ndaScope ? NDA_LABELS[rfq.ndaScope] ?? rfq.ndaScope : null,
       itemCount: rfq.items.length,
       lines: rfq.items.map((i) => ({
         lineNumber: i.lineNumber, itemCode: i.itemCode, description: i.description, uom: i.uom, rfqQuantity: i.rfqQuantity,
@@ -81,6 +80,43 @@ export class RfqNotificationService {
       to: [to], cc, subject: rfqIssuedSubject(data), html: rfqIssuedTemplate(data), emailType: EmailType.SEND_RFQ_TO_VENDOR,
       sender, organizationId, rfqId: rfq.id,
       metadata: { rfqNumber: rfq.rfqNumber, revisionNo: rfq.revisionNo, trackingId: rfq.trackingId, vendorId: vendor.vendorId, rfqVendorId: vendor.id },
+    });
+  }
+
+  /**
+   * An issued RFQ was changed in place (or its bid closing date extended):
+   * one vendor is told what changed. A submitted quotation stays valid.
+   */
+  async changed(
+    rfq: RfqResponseDto, vendor: RfqVendorEntryDto, organizationId: string, sender: Sender,
+    change: { changes: string[]; previousBidClosingDate?: string | null; reason?: string | null; submitted: boolean },
+  ): Promise<RfqEmailResult> {
+    const to = vendor.vendorEmail;
+    if (!to) return { sent: false, error: 'The vendor has no email address in the Vendor Master' };
+    const data = {
+      rfqNumber: rfq.rfqNumber,
+      revisionNo: rfq.revisionNo,
+      subject: rfq.subject ?? null,
+      vendorName: vendor.vendorName,
+      projectCode: rfq.projectCode,
+      projectName: rfq.projectName,
+      changes: change.changes,
+      bidClosingDate: rfq.bidClosingDate,
+      previousBidClosingDate: change.previousBidClosingDate ?? null,
+      reason: change.reason ?? null,
+      submitted: change.submitted,
+      changedBy: sender.email ?? null,
+      trackingId: rfq.trackingId,
+      viewUrl: this.vendorViewUrl(rfq.id),
+    };
+    const cc = rfq.contactEmail && rfq.contactEmail.toLowerCase() !== to.toLowerCase() ? rfq.contactEmail : undefined;
+    return this.send({
+      to: [to], cc, subject: rfqChangedSubject(data), html: rfqChangedTemplate(data), emailType: EmailType.RFQ_AMENDMENT,
+      sender, organizationId, rfqId: rfq.id,
+      metadata: {
+        rfqNumber: rfq.rfqNumber, revisionNo: rfq.revisionNo, trackingId: rfq.trackingId, vendorId: vendor.vendorId, rfqVendorId: vendor.id,
+        changes: change.changes,
+      },
     });
   }
 
@@ -175,6 +211,19 @@ export class RfqNotificationService {
       to: [recipient.email], subject: rfqResponseSharedSubject(data), html: rfqResponseSharedTemplate(data),
       emailType: EmailType.RFQ_QUOTATION_RECEIVED, sender, organizationId, rfqId: rfq.id,
       metadata: { rfqNumber: rfq.rfqNumber, revisionNo: rfq.revisionNo, rfqVendorId: response.id, shared: true, includePrices },
+    });
+  }
+
+  /** Bids: a bid was sent for evaluation — one email to each approver (no prices). */
+  async bidSentForEvaluation(
+    rfqId: string, data: Omit<RfqBidEvaluationData, 'recipientName' | 'viewUrl'>,
+    recipient: { name: string; email: string }, organizationId: string, sender: Sender, bidId: string,
+  ): Promise<RfqEmailResult> {
+    const full: RfqBidEvaluationData = { ...data, recipientName: recipient.name, viewUrl: this.url(`/bids/${rfqId}`) };
+    return this.send({
+      to: [recipient.email], subject: rfqBidEvaluationSubject(full), html: rfqBidEvaluationTemplate(full),
+      emailType: EmailType.RFQ_BID_SENT_FOR_EVALUATION, sender, organizationId, rfqId,
+      metadata: { rfqNumber: data.rfqNumber, revisionNo: data.revisionNo, trackingId: data.trackingId, bidId, bidNumber: data.bidNumber, bidType: data.bidType },
     });
   }
 

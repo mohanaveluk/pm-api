@@ -48,6 +48,9 @@ import { RfqPdfService } from './rfq-pdf.service';
 import { RfqController } from './rfq.controller';
 import { RequisitionAllocationService } from './requisition-allocation.service';
 import { RfqMaterialLinkService } from './rfq-material-link.service';
+import { RfqBid } from './entities/rfq-bid.entity';
+import { RfqBidService } from './rfq-bid.service';
+import { RfqBidController } from './rfq-bid.controller';
 import { MaterialCodeService } from '../material/material-code.service';
 import { MaterialCodeCounter } from '../material/entities/material-code-counter.entity';
 import { MaterialCategory } from '../material-category/entities/material-category.entity';
@@ -61,6 +64,8 @@ import { UnitOfMeasurement } from '../unit-of-measurement/entities/unit-of-measu
       // Each vendor's response on a revision.
       RfqVendor, RfqVendorItemQuote, RfqVendorOtherCharge, RfqVendorChecklistItem, RfqVendorComplianceAnswer,
       RfqVendorDeviation, RfqResponseShare,
+      // Bids: each vendor submission's bid records (Technical / Commercial / Budgetary).
+      RfqBid,
       // Single-vendor tables of RFQs saved before (read by RfqLegacyMigrationService).
       RfqOtherCharge, RfqChecklistItem, RfqDeviation, RfqAcknowledgement,
       MaterialRequisition, MaterialRequisitionItem, MaterialRequisitionDocument,
@@ -83,9 +88,9 @@ import { UnitOfMeasurement } from '../unit-of-measurement/entities/unit-of-measu
   providers: [
     MasterCodeService, CloudStorageService, RfqAccessService, RfqService, RfqVendorResponseService, RfqShareService,
     RfqNotificationService, RfqPdfService, RfqLegacyMigrationService, RequisitionAllocationService,
-    MaterialCodeService, RfqMaterialLinkService,
+    MaterialCodeService, RfqMaterialLinkService, RfqBidService,
   ],
-  controllers: [RfqController],
+  controllers: [RfqController, RfqBidController],
   exports: [RfqService, RequisitionAllocationService],
 })
 export class RfqModule {}

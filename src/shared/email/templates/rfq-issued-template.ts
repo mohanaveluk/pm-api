@@ -690,9 +690,7 @@ export interface RfqIssuedData {
   issueDate: string | null;
   /** YYYY-MM-DD */
   bidClosingDate: string | null;
-  sealedBid: boolean;
-  /** Type of Bid: "Technical", "Commercial", "Technical and Commercial", "Budgetary", or null. */
-  ndaScope: string | null;
+  // No Sealed Bid / Type of Bid: they are internal and never go to a vendor.
   itemCount: number;
   /** The first lines (the email shows up to ten). */
   lines: RfqMailLine[];
@@ -722,8 +720,6 @@ function rfqDetails(d: RfqIssuedData): string {
     { label: 'Client', value: or(d.clientName) },
     { label: 'Material Requisitions', value: or(d.requisitions.join(', ')) },
     { label: 'Items', value: `${d.itemCount} line${d.itemCount === 1 ? '' : 's'}` },
-    { label: 'Sealed Bid', value: d.sealedBid ? badge('Yes', 'success') : badge('No', 'neutral') },
-    ...(d.ndaScope ? [{ label: 'Type of Bid', value: escapeHtml(d.ndaScope) }] : []),
     { label: 'Contact Person', value: contact },
     { label: 'Tracking ID', value: `<span style="${st('mono')}">${or(d.trackingId)}</span>` },
   ]);
@@ -790,10 +786,9 @@ export const rfqIssuedTemplate = (d: RfqIssuedData): string => {
                 'info',
                 'ℹ️',
                 'What happens next.',
-                `Please acknowledge RFQ ${rfqNo} first, then submit your quotation in the application before the bid closing date. The RFQ package holds the scope, specifications, drawings, commercial terms and the price schedule.`,
+                `You may acknowledge RFQ ${rfqNo} (optional) and submit your quotation in the application before the bid closing date. The RFQ package holds the scope, specifications, drawings, commercial terms and the price schedule.`,
                 true,
               )}
-              ${d.sealedBid ? callout('success', '🔒', 'Sealed bid.', 'Your quotation stays sealed until the bid opening, which needs at least three company members.') : ''}
               ${callout('danger', '⚠️', 'Not expecting this?', `Do not action it. Contact ${d.contactEmail ? mailto(d.contactEmail) : 'the buyer'}.`)}`;
 
   return renderShell({
@@ -1090,4 +1085,149 @@ export const EMAIL_KIT = {
     approval: THEME.heroIcon,
     ok: THEME.heroIconApproved,
   },
+};
+
+/* ───────────────────────── 9. Template: an issued RFQ was changed (to each vendor) ───────────────────────── */
+
+export interface RfqChangedData {
+  rfqNumber: string;
+  revisionNo: number;
+  subject: string | null;
+  vendorName: string;
+  projectCode: string | null;
+  projectName: string | null;
+  /** What changed, in plain words ("Price Schedule: 2 lines added", "Technical Specifications"…). */
+  changes: string[];
+  bidClosingDate: string | null;
+  /** Set when the bid closing date moved. */
+  previousBidClosingDate?: string | null;
+  /** The buyer's reason (closing date extension). */
+  reason?: string | null;
+  /** True when the vendor has already submitted its quotation (it stays valid). */
+  submitted: boolean;
+  changedBy: string | null;
+  trackingId: string | null;
+  viewUrl: string;
+  supportEmail?: string;
+}
+
+/** Plain-text subject line (do not HTML-escape). */
+export const rfqChangedSubject = (d: RfqChangedData): string =>
+  `${d.previousBidClosingDate && d.changes.length === 1 ? 'Bid closing date extended' : 'RFQ updated'}: RFQ ${d.rfqNumber}${d.revisionNo ? ` Rev ${d.revisionNo}` : ''}`;
+
+export const rfqChangedTemplate = (d: RfqChangedData): string => {
+  const project = [d.projectCode, d.projectName].filter(Boolean).map(escapeHtml).join(' — ') || '—';
+  const list = d.changes.length
+    ? `<ul style="${css(STYLES.paragraph, { margin: '8px 0 0 18px', padding: 0 })}">${d.changes.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}</ul>`
+    : '';
+  const closing = d.previousBidClosingDate
+    ? `${formatDay(d.previousBidClosingDate)} → <strong style="${st('strong')}">${formatDay(d.bidClosingDate)}</strong>`
+    : formatDay(d.bidClosingDate);
+  const body = `
+              <p class="em-text" style="${css(STYLES.paragraph, { margin: 0 })}">
+                Dear ${escapeHtml(d.vendorName)}, the buyer has updated
+                RFQ <strong style="${st('strong')}">${escapeHtml(d.rfqNumber)}</strong>${d.subject ? ` — ${escapeHtml(d.subject)}` : ''}.
+                What changed:
+              </p>
+              ${list}
+
+              ${detailsCard('RFQ', [
+                { label: 'RFQ Number', value: `<span style="${st('accent')}">${escapeHtml(d.rfqNumber)}</span> &nbsp;${badge(`Rev ${d.revisionNo}`, 'neutral')}` },
+                { label: 'Project', value: project },
+                { label: 'Bid Closing Date', value: closing },
+                ...(d.reason ? [{ label: 'Reason', value: multiline(d.reason) }] : []),
+                { label: 'Changed By', value: d.changedBy ? mailto(d.changedBy) : '—' },
+                { label: 'Tracking ID', value: `<span style="${st('mono')}">${or(d.trackingId)}</span>` },
+              ])}
+
+              ${button(escapeHtml(d.viewUrl), 'View the Updated RFQ')}
+
+              ${d.submitted
+                ? callout('info', 'ℹ️', 'Your quotation stays valid.', 'You have already submitted a quotation. Review the changes — you can update your quotation until the bid closing date.', true)
+                : callout('info', 'ℹ️', 'Before you submit.', 'Review the changes before preparing and submitting your quotation by the bid closing date.', true)}`;
+
+  return renderShell({
+    title: rfqChangedSubject(d),
+    preheader: escapeHtml(`RFQ ${d.rfqNumber} has been updated by the buyer.`),
+    heroIcon: THEME.heroIconResubmitted,
+    heroIconAlt: 'RFQ updated',
+    heroTitle: 'RFQ Updated',
+    heroSubtitle: `The buyer has changed RFQ ${d.rfqNumber}.`,
+    body,
+    supportEmail: d.supportEmail,
+  });
+};
+
+/* ───────────────────────── 10. Template: a bid was sent for evaluation (to each approver) ───────────────────────── */
+
+export interface RfqBidEvaluationData {
+  recipientName: string;
+  rfqNumber: string;
+  revisionNo: number;
+  subject: string | null;
+  projectCode: string | null;
+  projectName: string | null;
+  clientName: string | null;
+  /** The material requisitions the RFQ was raised from. */
+  requisitions: string[];
+  vendorName: string;
+  bidNumber: string;
+  /** "Technical", "Commercial" or "Budgetary". */
+  bidType: string;
+  priced: boolean;
+  submittedAt: Date | string;
+  sentBy: string | null;
+  sentByEmail: string | null;
+  sentAt: Date | string;
+  trackingId: string | null;
+  viewUrl: string;
+  supportEmail?: string;
+}
+
+/** Plain-text subject line (do not HTML-escape). */
+export const rfqBidEvaluationSubject = (d: RfqBidEvaluationData): string =>
+  `Bid for evaluation: ${d.bidType} bid ${d.bidNumber} — RFQ ${d.rfqNumber}${d.revisionNo ? ` Rev ${d.revisionNo}` : ''}`;
+
+/** No prices: the email says what to evaluate and links to Bids, where access is checked. */
+export const rfqBidEvaluationTemplate = (d: RfqBidEvaluationData): string => {
+  const project = [d.projectCode, d.projectName].filter(Boolean).map(escapeHtml).join(' — ') || '—';
+  const body = `
+              <p class="em-text" style="${css(STYLES.paragraph, { margin: 0 })}">
+                Dear ${escapeHtml(d.recipientName)}, the <strong style="${st('strong')}">${escapeHtml(d.bidType.toLowerCase())} bid</strong>
+                of <strong style="${st('strong')}">${escapeHtml(d.vendorName)}</strong> on
+                RFQ <strong style="${st('strong')}">${escapeHtml(d.rfqNumber)}</strong>${d.subject ? ` — ${escapeHtml(d.subject)}` : ''}
+                has been sent for evaluation. You receive this as an approver of the material requisition it was raised from.
+              </p>
+
+              ${detailsCard('Bid', [
+                { label: 'Bid No.', value: `<span style="${st('mono')}">${escapeHtml(d.bidNumber)}</span>` },
+                { label: 'Bid Type', value: `${escapeHtml(d.bidType)} &nbsp;${badge(d.priced ? 'Priced' : 'Unpriced', d.priced ? 'success' : 'neutral')}` },
+                { label: 'Vendor', value: escapeHtml(d.vendorName) },
+                { label: 'Submitted', value: formatDate(d.submittedAt) },
+                { label: 'Sent By', value: d.sentByEmail ? `${escapeHtml(d.sentBy ?? '')} ${mailto(d.sentByEmail)}`.trim() : or(d.sentBy) },
+                { label: 'Sent On', value: formatDate(d.sentAt) },
+              ])}
+
+              ${detailsCard('RFQ', [
+                { label: 'RFQ Number', value: `<span style="${st('accent')}">${escapeHtml(d.rfqNumber)}</span> &nbsp;${badge(`Rev ${d.revisionNo}`, 'neutral')}` },
+                { label: 'Project', value: project },
+                { label: 'Client', value: or(d.clientName) },
+                { label: 'Material Requisitions', value: or(d.requisitions.join(', ')) },
+                { label: 'Tracking ID', value: `<span style="${st('mono')}">${or(d.trackingId)}</span>` },
+              ])}
+
+              ${button(escapeHtml(d.viewUrl), 'Open the Bids')}
+
+              ${callout('info', 'ℹ️', 'Confidential.', 'This email carries no prices. Open the bid in the application to evaluate it — your access is checked there.', true)}`;
+
+  return renderShell({
+    title: rfqBidEvaluationSubject(d),
+    preheader: escapeHtml(`${d.bidType} bid ${d.bidNumber} of ${d.vendorName} is ready for evaluation.`),
+    heroIcon: THEME.heroIcon,
+    heroIconAlt: 'Bid for evaluation',
+    heroTitle: 'Bid Sent for Evaluation',
+    heroSubtitle: `RFQ ${d.rfqNumber} · ${d.bidType} bid`,
+    body,
+    supportEmail: d.supportEmail,
+  });
 };

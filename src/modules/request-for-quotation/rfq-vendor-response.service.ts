@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { CustomLoggerService } from '../logger/custom-logger.service';
@@ -26,6 +26,7 @@ import { RfqAccessService, RfqActor } from './rfq-access.service';
 import { RfqNotificationService } from './rfq-notification.service';
 import { RfqShareService } from './rfq-share.service';
 import { RfqService } from './rfq.service';
+import { RfqBidService } from './rfq-bid.service';
 import { round, toAcknowledgement } from './rfq-mapper';
 
 const blank = (v: string | null | undefined): string | null => (v ?? '').trim() || null;
@@ -53,6 +54,7 @@ export class RfqVendorResponseService {
     private readonly tracking: WorkflowTrackingService,
     private readonly notifier: RfqNotificationService,
     private readonly logger: CustomLoggerService,
+    @Optional() private readonly bids?: RfqBidService,
   ) {}
 
   // ── Acknowledgement ──────────────────────────────────────────────
@@ -66,7 +68,9 @@ export class RfqVendorResponseService {
       rfqId: rfq.id,
       rfqVendorId: own.id,
       vendorStatus: own.status,
-      ndaScope: rfq.ndaScope ?? null,
+      // Sealed Bid / Type of Bid are internal: never sent to a vendor.
+      ndaScope: null,
+      pricesRequested: RfqService.pricesRequested(rfq.ndaScope),
       rfqNumber: rfq.rfqNumber,
       revisionNo: rfq.revisionNo,
       subject: rfq.subject ?? null,
@@ -74,7 +78,7 @@ export class RfqVendorResponseService {
       issueDate: rfq.issueDate ? String(rfq.issueDate).slice(0, 10) : null,
       issuedAt: rfq.issuedAt ?? null,
       bidClosingDate: rfq.bidClosingDate ? String(rfq.bidClosingDate).slice(0, 10) : null,
-      sealedBid: !!rfq.sealedBid,
+      sealedBid: null,
       projectCode: rfq.project?.code ?? null,
       projectName: rfq.project?.projectName ?? null,
       clientName: rfq.client?.clientName ?? null,
@@ -156,9 +160,7 @@ export class RfqVendorResponseService {
         ? 'A newer revision of this RFQ has been issued — submit your quotation on the latest revision.'
         : `This RFQ revision is ${rfq.status.toLowerCase()} — the quotation can no longer change.`);
     }
-    if (own.status === RfqVendorStatus.ISSUED) {
-      throw new ConflictException('Acknowledge this RFQ (RFQ Acknowledgement Form) before preparing your quotation.');
-    }
+    // Acknowledgement is optional: an issued vendor may skip it and quote straight away.
     if (own.status === RfqVendorStatus.DECLINED) throw new ConflictException('You declined this RFQ — a quotation cannot be submitted.');
     // BID-002: after the bid closing date a submitted quotation is final; after the opening nothing changes.
     const lock = RfqService.quotationLock(rfq, own, rfq.sealedBid ? await this.rfqService.bidsOpened(rfq.id) : false);
@@ -167,7 +169,7 @@ export class RfqVendorResponseService {
     // Technical RFQ: the vendor quotes no prices at all — refused here, whatever the screen sends.
     const priceFree = !!rfq.ndaScope && PRICE_FREE_TYPES.includes(rfq.ndaScope);
     if (priceFree && RfqVendorResponseService.carriesPrices(dto)) {
-      throw new BadRequestException('Pricing is not allowed for a Technical RFQ.');
+      throw new BadRequestException('Prices are not requested on this RFQ — leave the price fields empty.');
     }
 
     // Prices, line by line.
@@ -294,7 +296,11 @@ export class RfqVendorResponseService {
         } : {}),
       });
       if (dto.submit) {
-        await this.record(manager, rfq, own, actor, WorkflowAction.QUOTED, fromStatus, RfqVendorStatus.RESPONDED, { resubmitted });
+        // Its bid records (Bids): Technical and Commercial → a Technical and a Commercial record.
+        const bids = await this.bids?.recordSubmission(manager, rfq, own);
+        await this.record(manager, rfq, own, actor, WorkflowAction.QUOTED, fromStatus, RfqVendorStatus.RESPONDED, {
+          resubmitted, bidNumbers: bids?.map((b) => b.bidNumber) ?? [],
+        });
       }
     });
 
@@ -305,7 +311,7 @@ export class RfqVendorResponseService {
       const buyers = [rfq.createdBy, rfq.issuedBy].filter((e): e is string => !!e);
       if (response) {
         // A sealed bid's prices stay out of the buyer's email too.
-        const mailed = saved.sealedBid ? RfqShareService.withoutPrices(response) : response;
+        const mailed = rfq.sealedBid ? RfqShareService.withoutPrices(response) : response;
         void this.notifier.responseSubmitted(saved, mailed, organizationId, buyers, { userId: actor.userId, email: actor.email }, resubmitted)
           .catch(() => undefined);
       }

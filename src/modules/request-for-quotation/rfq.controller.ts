@@ -20,7 +20,7 @@ import { RfqAccessAuditService, accessContextOf } from '../rfq-access-audit/rfq-
 import { RfqAccessEvent } from '../rfq-access-audit/rfq-access-audit.enums';
 import { RFQ_BUYER_ROLES, RFQ_READER_ROLES, RFQ_VENDOR_ROLE } from './enums/rfq.enums';
 import {
-  CreateRfqDto, RfqAcknowledgementDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto, RfqRequisitionOptionsQueryDto,
+  CreateRfqDto, ExtendRfqBidClosingDto, RfqAcknowledgementDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto, RfqRequisitionOptionsQueryDto,
   RfqShareResponseDto, RfqVendorOptionsQueryDto, RfqVendorResponseDto, UpdateRfqDto, UpdateRfqStatusDto,
 } from './dto/rfq-request.dto';
 import {
@@ -248,13 +248,16 @@ export class RfqController {
   @ApiResponse({ status: 409, description: 'The RFQ is still a draft' })
   @ApiQuery({ name: 'vendor', required: false, description: 'rfq_vendors id: the copy for this vendor only (company users)' })
   @ApiQuery({ name: 'withResponse', required: false, description: 'With the vendor copy: include its response (default true)' })
+  @ApiQuery({ name: 'content', required: false, enum: ['full', 'quotation'], description: 'full (default): the RFQ package and the quotation(s); quotation: the vendor quotation only' })
   async pdf(
     @Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any,
     @Query('vendor', new ParseUUIDPipe({ optional: true })) vendor?: string, @Query('withResponse') withResponse?: string,
+    @Query('content') content?: string,
   ): Promise<StreamableFile> {
     await this.inProject(req, project, id);
+    if (content !== undefined && content !== 'full' && content !== 'quotation') throw new BadRequestException('content must be full or quotation');
     const { fileName, buffer, rfq } = await this.service.pdf(req.user.organizationId, id, actorOf(req), {
-      rfqVendorId: vendor ?? null, withResponse: withResponse !== 'false',
+      rfqVendorId: vendor ?? null, withResponse: withResponse !== 'false', content: content as 'full' | 'quotation' | undefined,
     });
     await this.auditRead(req, rfq, 'RFQ_PDF');
     req.res?.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
@@ -264,7 +267,7 @@ export class RfqController {
   @Put(':id')
   @Roles(...BUYERS)
   @idParam
-  @ApiOperation({ summary: 'Update the latest revision (a draft fully; once issued only its compliance requirements)' })
+  @ApiOperation({ summary: 'Update the latest revision (a draft fully; an issued one until its bid closing date — the vendors are emailed what changed)' })
   @ApiBody({ type: UpdateRfqDto })
   @ApiResponse({ status: 200, type: RfqResponseDto })
   async update(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Body() dto: UpdateRfqDto, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
@@ -282,6 +285,20 @@ export class RfqController {
   async issue(@Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any): Promise<ResponseDto<RfqResponseDto>> {
     await this.inProject(req, project, id);
     return ResponseDto.success(await this.service.issue(req.user.organizationId, id, actorOf(req)), 'RFQ issued to the vendors');
+  }
+
+  @Post(':id/bid-closing-date')
+  @Roles(...BUYERS)
+  @HttpCode(HttpStatus.OK)
+  @idParam
+  @ApiOperation({ summary: 'Extend the bid closing date of the issued revision (until the bids are opened); every vendor is emailed' })
+  @ApiBody({ type: ExtendRfqBidClosingDto })
+  @ApiResponse({ status: 200, type: RfqResponseDto })
+  async extendBidClosing(
+    @Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Body() dto: ExtendRfqBidClosingDto, @Request() req: any,
+  ): Promise<ResponseDto<RfqResponseDto>> {
+    await this.inProject(req, project, id);
+    return ResponseDto.updated(await this.service.extendBidClosing(req.user.organizationId, id, dto, actorOf(req)), 'Bid closing date extended — the vendors have been emailed');
   }
 
   @Post(':id/vendors/:rfqVendorId/resend')

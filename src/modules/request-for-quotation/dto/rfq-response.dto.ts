@@ -177,6 +177,7 @@ export class RfqPermissionsDto {
   @ApiProperty({ enum: ['BUYER', 'VENDOR', 'READER'] }) viewer: 'BUYER' | 'VENDOR' | 'READER';
   @ApiProperty({ description: 'The buyer tabs (letter … price schedule, vendors) — the latest revision while a draft' }) canEditBuyer: boolean;
   @ApiProperty({ description: 'The compliance requirements' }) canEditCompliance: boolean;
+  @ApiProperty({ description: 'Extend the bid closing date (issued, latest, bids not opened)' }) canExtendClosing: boolean;
   @ApiProperty({ description: "The vendor's own quotation" }) canEditVendor: boolean;
   @ApiPropertyOptional({ nullable: true, description: 'Why the vendor can no longer submit or change its quotation (bid closing / bid opening)' })
   quotationLock?: string | null;
@@ -209,8 +210,9 @@ export class RfqListItemDto {
   @ApiPropertyOptional() clientName: string | null;
   @ApiPropertyOptional() subject: string | null;
   @ApiPropertyOptional() bidClosingDate: string | null;
-  @ApiProperty() sealedBid: boolean;
-  @ApiPropertyOptional({ enum: RfqNdaScope }) ndaScope: RfqNdaScope | null;
+  @ApiPropertyOptional({ description: 'Company users only — null for a vendor account' }) sealedBid: boolean | null;
+  @ApiPropertyOptional({ enum: RfqNdaScope, description: 'RFQ Type — company users only, null for a vendor account' }) ndaScope: RfqNdaScope | null;
+  @ApiProperty({ description: 'Whether the vendor quotes prices (false for a Technical RFQ) — what a vendor gets instead of the RFQ Type' }) pricesRequested: boolean;
   @ApiProperty({ enum: RfqItemSource, description: 'Where the price-schedule materials come from' }) materialSource: RfqItemSource;
   @ApiProperty({ type: [RfqRequisitionRefDto] }) requisitions: RfqRequisitionRefDto[];
   @ApiProperty() itemCount: number;
@@ -459,7 +461,8 @@ export class RfqAcknowledgementFormDto {
   @ApiProperty() rfqId: string;
   @ApiPropertyOptional({ description: "The signed-in vendor's rfq_vendors row" }) rfqVendorId: string | null;
   @ApiPropertyOptional({ enum: RfqVendorStatus }) vendorStatus: RfqVendorStatus | null;
-  @ApiPropertyOptional({ enum: RfqNdaScope, description: 'Type of Bid' }) ndaScope: RfqNdaScope | null;
+  @ApiPropertyOptional({ enum: RfqNdaScope, description: 'Always null: the RFQ Type is not shown to vendors' }) ndaScope: RfqNdaScope | null;
+  @ApiProperty({ description: 'Whether prices are requested (false for a Technical RFQ)' }) pricesRequested: boolean;
   @ApiProperty() rfqNumber: string;
   @ApiProperty() revisionNo: number;
   @ApiPropertyOptional() subject: string | null;
@@ -467,7 +470,7 @@ export class RfqAcknowledgementFormDto {
   @ApiPropertyOptional() issueDate: string | null;
   @ApiPropertyOptional() issuedAt: Date | null;
   @ApiPropertyOptional() bidClosingDate: string | null;
-  @ApiProperty() sealedBid: boolean;
+  @ApiPropertyOptional({ description: 'Always null: sealing is not shown to vendors' }) sealedBid: boolean | null;
   @ApiPropertyOptional() projectCode: string | null;
   @ApiPropertyOptional() projectName: string | null;
   @ApiPropertyOptional() clientName: string | null;

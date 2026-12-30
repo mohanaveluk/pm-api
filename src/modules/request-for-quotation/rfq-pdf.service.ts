@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { Content, ContextPageSize, TableCell, TDocumentDefinitions } from 'pdfmake/interfaces';
 import {
-  RfqBidStatus, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqNdaScope, RfqStatus, RfqVendorStatus,
+  RfqBidStatus, RfqBidType, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqNdaScope, RfqStatus, RfqVendorStatus,
 } from './enums/rfq.enums';
 import { RfqDocumentResponseDto, RfqResponseDto, RfqVendorResponseDetailDto } from './dto/rfq-response.dto';
 
@@ -217,8 +217,28 @@ function documentRows(docs: RfqDocumentResponseDto[]): TableCell[][] {
  * section per vendor response — a vendor's copy holds only its own response.
  * Built with pdfmake (no browser needed).
  */
-/** vendorCopy: the buyer's copy for the one vendor left in the RFQ (addressed to it, no vendor table). */
-export interface RfqPdfOptions { vendorCopy?: boolean }
+/** What the PDF holds: the whole RFQ package with the quotation(s), or the vendor quotation only. */
+export type RfqPdfContent = 'full' | 'quotation';
+
+/** One bid record of a vendor submission (Bids): only that part of the submission is printed. */
+export interface RfqPdfBid { type: RfqBidType; bidNumber: string; submittedAt: Date; priced: boolean }
+
+/**
+ * vendorCopy: the buyer's copy for the one vendor left in the RFQ (addressed to it, no vendor table).
+ * content: 'quotation' leaves out the buyer's package (instructions, scope, specifications, items, documents).
+ * bid: a bid record's PDF — the RFQ reference and that vendor's submission for that bid type only.
+ */
+export interface RfqPdfOptions { vendorCopy?: boolean; content?: RfqPdfContent; bid?: RfqPdfBid }
+
+/** Which parts of a vendor's submission are printed. */
+interface ResponseScope { prices: boolean; technical: boolean; commercial: boolean }
+const WHOLE_RESPONSE: ResponseScope = { prices: true, technical: true, commercial: true };
+
+const BID_TYPE_LABELS: Record<RfqBidType, string> = {
+  [RfqBidType.TECHNICAL]: 'Technical Bid (Unpriced)',
+  [RfqBidType.COMMERCIAL]: 'Commercial Bid (Priced)',
+  [RfqBidType.BUDGETARY]: 'Budgetary Bid (Priced)',
+};
 
 @Injectable()
 export class RfqPdfService {
@@ -233,11 +253,32 @@ export class RfqPdfService {
     });
   }
 
-  /** "RFQ-ONG0000001-Rev0.pdf", or with the vendor: "RFQ-ONG0000001-Rev0-Gulf-Steel.pdf" */
-  fileName(rfq: Pick<RfqResponseDto, 'rfqNumber' | 'revisionNo'>, vendorName?: string | null): string {
-    const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
-    const vendor = vendorName ? `-${safe(vendorName).slice(0, 60)}` : '';
-    return `RFQ-${safe(rfq.rfqNumber)}-Rev${rfq.revisionNo}${vendor}.pdf`;
+  /**
+   * "RFQ02-0000001-Rev0-Full-RFQ.pdf" / "RFQ02-0000001-Rev0-Vendor-Quotation.pdf", with the vendor
+   * when the copy is for one: "RFQ02-0000001-Rev0-Vendor-Quotation-Gulf-Steel.pdf". Never the RFQ type or sealing.
+   */
+  fileName(rfq: Pick<RfqResponseDto, 'rfqNumber' | 'revisionNo'>, vendorName?: string | null, content: RfqPdfContent = 'full'): string {
+    const vendor = vendorName ? `-${RfqPdfService.safe(vendorName).slice(0, 60)}` : '';
+    const kind = content === 'quotation' ? 'Vendor-Quotation' : 'Full-RFQ';
+    return `${RfqPdfService.safe(rfq.rfqNumber)}-Rev${rfq.revisionNo}-${kind}${vendor}.pdf`;
+  }
+
+  /** "RFQ02-0000001-Rev1-Technical-Bid-Gulf-Steel.pdf" — internal (Bids) only. */
+  bidFileName(rfq: Pick<RfqResponseDto, 'rfqNumber' | 'revisionNo'>, vendorName: string, type: RfqBidType): string {
+    const kind = type === RfqBidType.TECHNICAL ? 'Technical-Bid' : type === RfqBidType.BUDGETARY ? 'Budgetary-Bid' : 'Commercial-Bid';
+    return `${RfqPdfService.safe(rfq.rfqNumber)}-Rev${rfq.revisionNo}-${kind}-${RfqPdfService.safe(vendorName).slice(0, 60)}.pdf`;
+  }
+
+  private static safe(s: string): string {
+    return s.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  }
+
+  /** The parts of a submission a bid record covers: Technical — no prices, no commercial terms; Commercial — no technical offer. */
+  static scopeOf(bid?: RfqPdfBid): ResponseScope {
+    if (!bid) return WHOLE_RESPONSE;
+    if (bid.type === RfqBidType.TECHNICAL) return { prices: false, technical: true, commercial: false };
+    if (bid.type === RfqBidType.COMMERCIAL) return { prices: true, technical: false, commercial: true };
+    return WHOLE_RESPONSE;
   }
 
   definition(rfq: RfqResponseDto, organizationName: string | null, options: RfqPdfOptions = {}): TDocumentDefinitions {
@@ -245,6 +286,11 @@ export class RfqPdfService {
     const requirement = new Map(rfq.compliances.map((c) => [c.id, c]));
     // A vendor's own copy, or the buyer's copy for one vendor: addressed to that vendor, no vendor table.
     const vendorView = rfq.permissions?.viewer === 'VENDOR' || !!options.vendorCopy;
+    // What a vendor may hold never shows the sealing or the RFQ type (a bid PDF is internal).
+    const confidential = rfq.permissions?.viewer === 'VENDOR' || (!!options.vendorCopy && !options.bid);
+    // The vendor quotation only (and a bid record): no instructions, scope, specifications, items or documents.
+    const quotationOnly = options.content === 'quotation' || !!options.bid;
+    const scope = RfqPdfService.scopeOf(options.bid);
     let n = 0;
 
     const content: Content[] = [
@@ -254,7 +300,7 @@ export class RfqPdfService {
           {
             stack: [
               { text: organizationName ?? '', style: 'org' },
-              { text: 'REQUEST FOR QUOTATION', style: 'title' },
+              { text: options.bid ? BID_TYPE_LABELS[options.bid.type].toUpperCase() : quotationOnly ? 'VENDOR QUOTATION' : 'REQUEST FOR QUOTATION', style: 'title' },
               { text: rfq.subject ?? '', style: 'subtitle' },
             ],
           },
@@ -280,8 +326,15 @@ export class RfqPdfService {
         ['Client', dash(rfq.clientName)],
         ['Material Requisitions', rfq.requisitions.map((r) => r.mrNumber).join(', ') || '—'],
         ['Tracking ID', dash(rfq.trackingId)],
-        ['Sealed Bid', rfq.sealedBid ? 'Yes' : 'No'],
-        ['Type of Bid', rfq.ndaScope ? NDA_LABELS[rfq.ndaScope] : '—'],
+        ...(confidential ? [] : [
+          ['Sealed Bid', rfq.sealedBid ? 'Yes' : 'No'],
+          ['Type of Bid', rfq.ndaScope ? NDA_LABELS[rfq.ndaScope] : '—'],
+        ] as Array<[string, string]>),
+        ...(options.bid ? [
+          ['Bid Submission No.', { text: options.bid.bidNumber, bold: true }],
+          ['Bid Type', BID_TYPE_LABELS[options.bid.type]],
+          ['Bid Submitted', dateTime(options.bid.submittedAt)],
+        ] as Array<[string, Content | string]> : []),
         ['Contact Person', [rfq.contactName, rfq.contactEmail, rfq.contactPhone].filter(Boolean).join('\n') || '—'],
         ['Vendors', vendorView ? '1' : String(rfq.vendors.length)],
       ]),
@@ -296,8 +349,10 @@ export class RfqPdfService {
         } as Content]
         : []),
       { text: [{ text: 'Subject: ', bold: true }, dash(rfq.subject)], margin: [0, 0, 0, 6] },
-      { text: dash(rfq.content), margin: [0, 0, 0, 6] },
+      ...(quotationOnly ? [] : [{ text: dash(rfq.content), margin: [0, 0, 0, 6] } as Content]),
+    ];
 
+    if (!quotationOnly) content.push(
       // ── 2. Instructions ──
       heading(++n, 'Instructions to Bidders'),
       { text: dash(rfq.instructionsToBidders) },
@@ -335,10 +390,10 @@ export class RfqPdfService {
       // ── 7. Documents ──
       heading(++n, 'Documents'),
       grid([22, 110, '*', 120, 75], ['#', 'Section', 'Document', 'File', 'Source'], documentRows(rfq.documents), 'No documents.'),
-    ];
+    );
 
     // ── 8. Vendors (the buyer's view) ──
-    if (!vendorView) {
+    if (!vendorView && !quotationOnly) {
       content.push(heading(++n, 'Vendors'));
       content.push(grid([22, '*', 80, 70, 80, 80], ['#', 'Vendor', 'Status', 'Email', 'Responded', 'Total'],
         rfq.vendors.map((v, i): TableCell[] => [
@@ -354,7 +409,10 @@ export class RfqPdfService {
     // ── One section per vendor response ──
     for (const r of rfq.responses) {
       if (r.status === RfqVendorStatus.INVITED) continue;
-      content.push(...this.responseSection(++n, r, items, requirement));
+      content.push(...this.responseSection(++n, r, items, requirement, scope));
+    }
+    if (quotationOnly && !rfq.responses.some((r) => r.status !== RfqVendorStatus.INVITED)) {
+      content.push({ text: 'No quotation has been submitted yet.', italics: true, color: COLOR.muted, margin: [0, 10, 0, 0] });
     }
 
     const generated = dateTime(new Date());
@@ -385,16 +443,21 @@ export class RfqPdfService {
     };
   }
 
-  /** One vendor's response: acknowledgement, prices (landscape), qualification documents, checklist, compliance, deviations. */
+  /**
+   * One vendor's quotation, in the order of the quotation screen: RFQ letter (acknowledgement and
+   * summary), Commercial Terms, Price Schedule, Vendor Documents, Vendor Technical Documents,
+   * Compliance, Deviations, Checklist. `scope` narrows it to one bid record: a Technical bid has no
+   * prices and no commercial part; a Commercial bid has no technical part.
+   */
   private responseSection(
     n: number, r: RfqVendorResponseDetailDto, items: RfqResponseDto['items'],
-    requirements: Map<string, RfqResponseDto['compliances'][number]>,
+    requirements: Map<string, RfqResponseDto['compliances'][number]>, scope: ResponseScope = WHOLE_RESPONSE,
   ): Content[] {
     const currency = r.quotedCurrency ? ` (${r.quotedCurrency})` : '';
     const quotes = new Map(r.quotes.map((q) => [q.rfqItemId, q]));
     const ack = r.acknowledgement;
     const out: Content[] = [
-      heading(n, `Response — ${r.vendorName}`, 'landscape'),
+      heading(n, `Quotation — ${r.vendorName}`, 'portrait'),
       facts([
         ['Status', VENDOR_STATUS_LABELS[r.status] ?? r.status],
         ['Submitted', r.respondedAt ? dateTime(r.respondedAt) : '—'],
@@ -403,10 +466,30 @@ export class RfqPdfService {
         ['Contact Person', ack ? [ack.contactPerson, ack.email, ack.phone].filter(Boolean).join('\n') : '—'],
         ['Acknowledged', ack ? dateTime(ack.acknowledgedAt) : '—'],
         ['Lines bid', `${r.bidCount} of ${items.length}${r.notToBidCount ? ` (${r.notToBidCount} No Bid)` : ''}`],
-        ['Quoted Currency', dash(r.quotedCurrency)],
+        ...(scope.prices ? [['Quoted Currency', dash(r.quotedCurrency)]] as Array<[string, string]> : []),
       ]),
-      { text: 'Price Schedule', style: 'h3' },
-      grid(
+    ];
+
+    // ── Commercial Terms ──
+    if (scope.commercial) {
+      out.push({ text: 'Commercial Terms', style: 'h3', margin: [0, 6, 0, 6] });
+      out.push(...(r.commercialTerms && VENDOR_COMMERCIAL.some(([k]) => r.commercialTerms![k])
+        ? VENDOR_COMMERCIAL.filter(([k]) => r.commercialTerms![k]).map(([k, label]) => ({
+          stack: [{ text: label, style: 'label', margin: [0, 0, 0, 2] }, { text: r.commercialTerms![k]!, margin: [0, 0, 0, 8] }],
+          unbreakable: true,
+        }) as Content)
+        : [{ text: 'No commercial terms entered.', italics: true, color: COLOR.muted, margin: [0, 0, 0, 10] } as Content]));
+      if ((r.additionalTerms ?? []).length) {
+        out.push({ text: 'Additional Terms', style: 'label', margin: [0, 6, 0, 4] });
+        out.push(grid([30, 140, '*'], ['Sr. No.', 'Term Label', 'Actual Terms'],
+          r.additionalTerms.map((t, i) => [{ text: String(i + 1), alignment: 'center' }, { text: t.label }, { text: t.terms }]), ''));
+      }
+    }
+
+    // ── Price Schedule (landscape) — a Technical bid lists Bid / No Bid without prices ──
+    out.push({ text: scope.prices ? 'Price Schedule' : 'Schedule of Items (Unpriced)', style: 'h3', pageBreak: 'before', pageOrientation: 'landscape' });
+    if (scope.prices) {
+      out.push(grid(
         [22, 58, '*', 30, 44, 52, 60, 66, 44, 62, 56, 80],
         ['#', 'Item Code', 'Description', 'UOM', 'RFQ Qty', 'Bid', `Unit Price${currency}`, `Total Price${currency}`,
           'Exch. Rate', 'Total (USD)', 'Delivery', 'Remarks'],
@@ -419,9 +502,7 @@ export class RfqPdfService {
             { text: i.description },
             { text: dash(i.uom) },
             { text: qty(i.rfqQuantity), alignment: 'right' },
-            q?.bidStatus
-              ? { text: notBid ? 'No Bid' : 'Bid', bold: true, color: notBid ? COLOR.no : COLOR.yes }
-              : { text: '—', color: COLOR.muted },
+            bidCell(q?.bidStatus),
             { text: notBid ? '—' : num(q?.unitPrice), alignment: 'right' },
             { text: notBid ? '—' : num(q?.totalPrice), alignment: 'right' },
             { text: notBid || q?.exchangeRate == null ? '—' : num(q.exchangeRate, 2), alignment: 'right' },
@@ -431,8 +512,8 @@ export class RfqPdfService {
           ];
         }),
         'No items.',
-      ),
-      {
+      ));
+      out.push({
         stack: [
           grid([22, 150, '*', 110], ['#', 'Other Charges', 'Charge Description', `Amount${currency}`],
             r.otherCharges.map((c, i) => [
@@ -469,48 +550,52 @@ export class RfqPdfService {
           },
         ],
         unbreakable: true,
-      },
+      });
+    } else {
+      out.push(grid(
+        [22, 70, '*', 40, 60, 60, 80, '*'],
+        ['#', 'Item Code', 'Description', 'UOM', 'RFQ Qty', 'Bid', 'Delivery', 'Remarks'],
+        items.map((i): TableCell[] => {
+          const q = quotes.get(i.id);
+          return [
+            { text: String(i.lineNumber), alignment: 'center' },
+            { text: i.itemCode },
+            { text: i.description },
+            { text: dash(i.uom) },
+            { text: qty(i.rfqQuantity), alignment: 'right' },
+            bidCell(q?.bidStatus),
+            { text: dash(q?.deliveryDuration) },
+            { text: dash(q?.remarks) },
+          ];
+        }),
+        'No items.',
+      ));
+    }
 
-      { text: `Commercial Terms — ${r.vendorName}`, style: 'h3', pageBreak: 'before', pageOrientation: 'portrait' },
-      ...(r.commercialTerms
-        ? VENDOR_COMMERCIAL.filter(([k]) => r.commercialTerms![k]).map(([k, label]) => ({
-          stack: [{ text: label, style: 'label', margin: [0, 0, 0, 2] }, { text: r.commercialTerms![k]!, margin: [0, 0, 0, 8] }],
-          unbreakable: true,
-        }) as Content)
-        : [{ text: 'No commercial terms entered.', italics: true, color: COLOR.muted, margin: [0, 0, 0, 10] } as Content]),
-      ...((r.additionalTerms ?? []).length ? [
-        { text: 'Additional Terms', style: 'label', margin: [0, 6, 0, 4] } as Content,
-        grid([30, 140, '*'], ['Sr. No.', 'Term Label', 'Actual Terms'],
-          r.additionalTerms.map((t, i) => [{ text: String(i + 1), alignment: 'center' }, { text: t.label }, { text: t.terms }]), ''),
-      ] : []),
+    // ── Vendor Documents ──
+    out.push({ text: 'Vendor Documents', style: 'h3', pageBreak: 'before', pageOrientation: 'portrait', margin: [0, 0, 0, 6] });
+    out.push(grid([22, '*', 130, 80, 70], ['#', 'Document Title', 'File', 'Uploaded', 'Source'],
+      r.qualificationDocuments.map((d, i) => [
+        { text: String(i + 1), alignment: 'center' },
+        { text: d.documentName, link: d.documentUrl, color: COLOR.primary, decoration: 'underline' },
+        { text: dash(d.fileName) },
+        { text: d.uploadedAt ? new Date(d.uploadedAt).toISOString().slice(0, 16).replace('T', ' ') : '—' },
+        { text: d.vendorDocumentId ? 'Vendor Master' : 'Uploaded' },
+      ]), 'No vendor documents.'));
 
-      { text: `Vendor Documents — ${r.vendorName}`, style: 'h3', margin: [0, 10, 0, 6] },
-      grid([22, '*', 130, 80, 70], ['#', 'Document Title', 'File', 'Uploaded', 'Source'],
-        r.qualificationDocuments.map((d, i) => [
-          { text: String(i + 1), alignment: 'center' },
-          { text: d.documentName, link: d.documentUrl, color: COLOR.primary, decoration: 'underline' },
-          { text: dash(d.fileName) },
-          { text: d.uploadedAt ? new Date(d.uploadedAt).toISOString().slice(0, 16).replace('T', ' ') : '—' },
-          { text: d.vendorDocumentId ? 'Vendor Master' : 'Uploaded' },
-        ]), 'No vendor documents.'),
-
-      { text: `Vendor Technical Documents — ${r.vendorName}`, style: 'h3', margin: [0, 10, 0, 6] },
-      grid([22, '*', 150, 80], ['#', 'Short Description', 'File', 'Uploaded'],
+    // ── Vendor Technical Documents ──
+    if (scope.technical) {
+      out.push({ text: 'Vendor Technical Documents', style: 'h3', margin: [0, 10, 0, 6] });
+      out.push(grid([22, '*', 150, 80], ['#', 'Short Description', 'File', 'Uploaded'],
         (r.technicalDocuments ?? []).map((d, i) => [
           { text: String(i + 1), alignment: 'center' },
           { text: dash(d.shortDescription) },
           { text: d.fileName || 'Download', link: d.documentUrl, color: COLOR.primary, decoration: 'underline' },
           { text: d.uploadedAt ? new Date(d.uploadedAt).toISOString().slice(0, 16).replace('T', ' ') : '—' },
-        ]), 'No technical documents.'),
-    ];
-
-    for (const [section, title] of [['TECHNICAL', 'Checklist — Technical offer must include'], ['COMMERCIAL', 'Checklist — Commercial offer must include']] as const) {
-      const rows = r.checklist.filter((c) => c.section === section).sort((a, b) => a.sequence - b.sequence);
-      out.push({ text: title, style: 'h3' });
-      out.push(grid([22, '*', 70, '*'], ['#', 'Item', 'Included', 'Reason (if No)'],
-        rows.map((c, i) => [{ text: String(i + 1), alignment: 'center' }, { text: c.label }, yesNo(c.provided), { text: dash(c.reason) }])));
+        ]), 'No technical documents.'));
     }
 
+    // ── Compliance ──
     const answers = new Map(r.complianceAnswers.map((a) => [a.rfqComplianceId, a]));
     out.push({ text: 'Compliance', style: 'h3' });
     out.push(grid([28, '*', 120, 55, 110], ['Sr#', 'Requirement', 'Vendor Response', 'Compliant', 'Remarks'],
@@ -525,7 +610,10 @@ export class RfqPdfService {
         ];
       }), 'No compliance items.'));
 
-    for (const [category, title] of [[RfqDeviationCategory.TECHNICAL, 'Technical Deviations'], [RfqDeviationCategory.COMMERCIAL, 'Commercial Deviations']] as const) {
+    // ── Deviations ──
+    const deviationSections = ([[RfqDeviationCategory.TECHNICAL, 'Technical Deviations'], [RfqDeviationCategory.COMMERCIAL, 'Commercial Deviations']] as const)
+      .filter(([category]) => category === RfqDeviationCategory.TECHNICAL ? scope.technical : scope.commercial);
+    for (const [category, title] of deviationSections) {
       out.push({ text: title, style: 'h3' });
       // Commercial deviations are taken against the RFQ's terms and conditions.
       const requirement = category === RfqDeviationCategory.COMMERCIAL ? 'Terms and Conditions' : 'RFQ Requirement';
@@ -538,6 +626,23 @@ export class RfqPdfService {
           { text: dash(d.justification) },
         ]), 'None.'));
     }
+
+    // ── Checklist ──
+    const checklistSections = ([['TECHNICAL', 'Checklist — Technical offer must include'], ['COMMERCIAL', 'Checklist — Commercial offer must include']] as const)
+      .filter(([section]) => section === 'TECHNICAL' ? scope.technical : scope.commercial);
+    for (const [section, title] of checklistSections) {
+      const rows = r.checklist.filter((c) => c.section === section).sort((a, b) => a.sequence - b.sequence);
+      out.push({ text: title, style: 'h3' });
+      out.push(grid([22, '*', 70, '*'], ['#', 'Item', 'Included', 'Reason (if No)'],
+        rows.map((c, i) => [{ text: String(i + 1), alignment: 'center' }, { text: c.label }, yesNo(c.provided), { text: dash(c.reason) }])));
+    }
     return out;
   }
+}
+
+/** Bid / No Bid of a price-schedule line. */
+function bidCell(status: RfqBidStatus | null | undefined): TableCell {
+  if (!status) return { text: '—', color: COLOR.muted };
+  const notBid = status === RfqBidStatus.NOT_TO_BID;
+  return { text: notBid ? 'No Bid' : 'Bid', bold: true, color: notBid ? COLOR.no : COLOR.yes };
 }

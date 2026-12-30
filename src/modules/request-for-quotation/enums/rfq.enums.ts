@@ -239,3 +239,33 @@ export type VendorCommercialTerms = Partial<Record<VendorCommercialTermKey, stri
 /** The rfqs columns the buyer can no longer write. */
 export const BUYER_COMMERCIAL_TERM_COLUMNS = VENDOR_COMMERCIAL_TERM_KEYS.filter((k) => k !== 'remarks');
 export const BUYER_COMMERCIAL_TERMS_MESSAGE = 'Commercial Terms are entered by the vendors in their responses — the buyer cannot set them.';
+
+/**
+ * A vendor's bid record (Bids). One vendor submission gives one record per
+ * type of the RFQ: Technical and Commercial → a Technical (unpriced) and a
+ * Commercial (priced) record; Technical, Commercial or Budgetary → one record.
+ */
+export enum RfqBidType {
+  TECHNICAL = 'TECHNICAL',
+  COMMERCIAL = 'COMMERCIAL',
+  BUDGETARY = 'BUDGETARY',
+}
+
+/** Where a bid record is: submitted by the vendor, or sent for evaluation by the buyer. */
+export enum RfqBidRecordStatus {
+  SUBMITTED = 'SUBMITTED',
+  IN_EVALUATION = 'IN_EVALUATION',
+}
+
+/** The bid records one vendor submission creates, by RFQ type (an RFQ without a type counts as Commercial). */
+export function bidTypesFor(ndaScope: RfqNdaScope | null | undefined): RfqBidType[] {
+  switch (ndaScope) {
+    case RfqNdaScope.TECHNICAL_AND_COMMERCIAL: return [RfqBidType.TECHNICAL, RfqBidType.COMMERCIAL];
+    case RfqNdaScope.TECHNICAL: return [RfqBidType.TECHNICAL];
+    case RfqNdaScope.BUDGETARY: return [RfqBidType.BUDGETARY];
+    default: return [RfqBidType.COMMERCIAL];
+  }
+}
+
+/** Technical bids carry no prices; Commercial and Budgetary bids do. */
+export const isPricedBid = (type: RfqBidType): boolean => type !== RfqBidType.TECHNICAL;

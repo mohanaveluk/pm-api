@@ -375,6 +375,17 @@ export class UpdateRfqStatusDto {
   status: RfqStatus;
 }
 
+/** Extend the bid closing date of an issued revision (BID-001): a later date and the reason. */
+export class ExtendRfqBidClosingDto {
+  @ApiProperty({ example: '2027-01-15', description: 'The new bid closing date — later than the current one, today or later' })
+  @Matches(ISO_DATE, { message: 'bidClosingDate must be YYYY-MM-DD' })
+  bidClosingDate: string;
+
+  @ApiProperty({ example: 'Vendors asked for more time to prepare the technical documents' })
+  @IsString() @IsNotEmpty({ message: 'Enter the reason for the extension' }) @MaxLength(500)
+  reason: string;
+}
+
 export const RFQ_SORT_FIELDS = ['rfqNumber', 'issueDate', 'bidClosingDate', 'status', 'createdAt', 'updatedAt'] as const;
 
 export class RfqQueryDto {
@@ -408,13 +419,19 @@ export class RfqQueryDto {
   @IsOptional() @IsIn(['project'])
   groupBy?: 'project';
 
-  @ApiPropertyOptional({ enum: RfqVendorStatus, description: "Vendor list: only RFQs where the vendor's own status is this" })
-  @IsOptional() @IsEnum(RfqVendorStatus)
-  vendorStatus?: RfqVendorStatus;
+  @ApiPropertyOptional({ enum: RfqVendorStatus, isArray: true, description: "Vendor list: only RFQs where the vendor's own status is one of these (comma-separated)" })
+  @IsOptional()
+  @Transform(({ value }) => (Array.isArray(value) ? value : String(value).split(',')).map((v: string) => v.trim()).filter(Boolean))
+  @IsEnum(RfqVendorStatus, { each: true })
+  vendorStatus?: RfqVendorStatus[];
 
-  @ApiPropertyOptional({ description: 'Vendor list ("Submit No Bid Quotation"): only RFQs the vendor has acknowledged — quotation due or already submitted' })
+  @ApiPropertyOptional({ description: 'Vendor list ("Submit Quotation"): only RFQs the vendor can quote on or has quoted — issued (acknowledgement is optional), acknowledged or submitted; declined ones are left out' })
   @IsOptional() @Transform(({ value }) => value === true || value === 'true') @IsBoolean()
-  acknowledgedOnly?: boolean;
+  forQuotation?: boolean;
+
+  @ApiPropertyOptional({ description: 'Also list superseded revisions (default: hidden). Buyers: the older revisions of each RFQ; vendors: revisions replaced by a newer one' })
+  @IsOptional() @Transform(({ value }) => value === true || value === 'true') @IsBoolean()
+  includeSuperseded?: boolean;
 }
 
 export class RfqRequisitionOptionsQueryDto {
