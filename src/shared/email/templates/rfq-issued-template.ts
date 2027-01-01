@@ -1196,7 +1196,7 @@ export const rfqBidEvaluationTemplate = (d: RfqBidEvaluationData): string => {
                 Dear ${escapeHtml(d.recipientName)}, the <strong style="${st('strong')}">${escapeHtml(d.bidType.toLowerCase())} bid</strong>
                 of <strong style="${st('strong')}">${escapeHtml(d.vendorName)}</strong> on
                 RFQ <strong style="${st('strong')}">${escapeHtml(d.rfqNumber)}</strong>${d.subject ? ` — ${escapeHtml(d.subject)}` : ''}
-                has been sent for evaluation. You receive this as an approver of the material requisition it was raised from.
+                has been sent for evaluation. You receive this as an approver of this RFQ's project.
               </p>
 
               ${detailsCard('Bid', [

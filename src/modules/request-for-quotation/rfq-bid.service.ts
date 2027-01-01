@@ -17,6 +17,9 @@ import { RfqNotificationService } from './rfq-notification.service';
 import { MaterialRequisitionParticipant } from '../material-requisition/entities/material-requisition-participant.entity';
 import { RequisitionParticipantRole } from '../material-requisition/enums/material-requisition.enums';
 import { User } from '../user/entity/user.entity';
+import { BidOpeningAuthorization } from '../bid-opening-authorizers/entities/bid-opening-authorization.entity';
+import { BidOpeningAuthorizedUser } from '../bid-opening-authorizers/entities/bid-opening-authorized-user.entity';
+import { AuthorizationStatus, AuthorizedUserStatus, AuthorizedUserType } from '../bid-opening-authorizers/enums/bid-opening.enums';
 import { BidListItemDto, BidListQueryDto, BidListResponseDto, BidRecordDto, BidRfqDetailDto, BidRevisionDto } from './dto/rfq-bid.dto';
 
 /** Revisions whose bids are history: kept, never sent for evaluation. */
@@ -365,16 +368,20 @@ export class RfqBidService {
   }
 
   /**
-   * The approvers of the material requisitions the RFQ was raised from:
-   * active internal users of the organization (never a vendor or external account).
+   * Who is emailed when a bid is sent for evaluation — the approvers of the RFQ:
+   * - the project's Bid Opening Authorizers (bid_opening_authorizations /
+   *   bid_opening_authorized_users): the active authorization valid today and
+   *   its active users valid today;
+   * - the approvers of the material requisitions the RFQ was raised from.
+   * Internal, active users of the organization only: an external authorizer
+   * opens bids but has no access to Bids, so it is not emailed a link to it.
    */
-  async approversOf(organizationId: string, rfq: Pick<Rfq, 'requisitions'>): Promise<Array<{ name: string; email: string }>> {
-    const mrIds = (rfq.requisitions ?? []).map((r) => r.requisitionId);
-    if (!mrIds.length) return [];
-    const participants = await this.dataSource.getRepository(MaterialRequisitionParticipant).find({
-      where: { requisitionId: In(mrIds), role: RequisitionParticipantRole.APPROVER }, select: { id: true, userId: true },
-    });
-    const ids = [...new Set(participants.map((p) => p.userId).filter(Boolean))];
+  async approversOf(organizationId: string, rfq: Pick<Rfq, 'projectId' | 'requisitions'>): Promise<Array<{ name: string; email: string }>> {
+    const [authorizers, mrApprovers] = await Promise.all([
+      this.projectAuthorizerIds(organizationId, rfq.projectId),
+      this.requisitionApproverIds(rfq),
+    ]);
+    const ids = [...new Set([...authorizers, ...mrApprovers])];
     if (!ids.length) return [];
     const users = await this.dataSource.getRepository(User).createQueryBuilder('u')
       .where('u.id IN (:...ids)', { ids })
@@ -383,9 +390,35 @@ export class RfqBidService {
       .andWhere('u.is_active = 1')
       .andWhere('u.is_internal <> 0')
       .getMany();
+    const seen = new Set<string>();
     return users
-      .filter((u) => !!u.email)
+      .filter((u) => !!u.email && !seen.has(u.email.toLowerCase()) && !!seen.add(u.email.toLowerCase()))
       .map((u) => ({ name: [u.first_name, u.last_name].filter(Boolean).join(' ').trim() || u.email, email: u.email }));
+  }
+
+  /** The internal users of the project's active Bid Opening authorization, valid today. */
+  private async projectAuthorizerIds(organizationId: string, projectId: string | null | undefined): Promise<string[]> {
+    if (!projectId) return [];
+    const on = new Date().toISOString().slice(0, 10);
+    const authorization = await this.dataSource.getRepository(BidOpeningAuthorization).findOne({
+      where: { organizationId, projectId, isDeleted: false, status: AuthorizationStatus.ACTIVE },
+    });
+    if (!authorization || authorization.validFrom > on || (authorization.validUntil && authorization.validUntil < on)) return [];
+    const rows = await this.dataSource.getRepository(BidOpeningAuthorizedUser).find({
+      where: { authorizationId: authorization.id, status: AuthorizedUserStatus.ACTIVE, userType: AuthorizedUserType.INTERNAL },
+      select: { id: true, userId: true, validFrom: true, validUntil: true },
+    });
+    return rows.filter((r) => r.validFrom <= on && (!r.validUntil || r.validUntil >= on)).map((r) => r.userId);
+  }
+
+  /** The approvers of the material requisitions the RFQ was raised from. */
+  private async requisitionApproverIds(rfq: Pick<Rfq, 'requisitions'>): Promise<string[]> {
+    const mrIds = (rfq.requisitions ?? []).map((r) => r.requisitionId);
+    if (!mrIds.length) return [];
+    const participants = await this.dataSource.getRepository(MaterialRequisitionParticipant).find({
+      where: { requisitionId: In(mrIds), role: RequisitionParticipantRole.APPROVER }, select: { id: true, userId: true },
+    });
+    return participants.map((p) => p.userId).filter(Boolean);
   }
 
   /** One email per approver; a failed email is logged and never undoes the step. */
@@ -394,7 +427,7 @@ export class RfqBidService {
   ): Promise<void> {
     if (!this.notifier) return;
     if (!approvers.length) {
-      this.logger?.warn(`Bid ${bid.bidNumber} sent for evaluation: RFQ ${rfq.rfqNumber} has no material requisition approver to email`, RfqBidService.name);
+      this.logger?.warn(`Bid ${bid.bidNumber} sent for evaluation: RFQ ${rfq.rfqNumber} has no approver to email (no internal Bid Opening Authorizer of the project, no material requisition approver)`, RfqBidService.name);
       return;
     }
     const label = bid.bidType === RfqBidType.TECHNICAL ? 'Technical' : bid.bidType === RfqBidType.BUDGETARY ? 'Budgetary' : 'Commercial';

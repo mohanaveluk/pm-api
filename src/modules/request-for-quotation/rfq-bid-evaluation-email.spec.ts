@@ -74,3 +74,62 @@ describe('Bids — order and Send for Evaluation email', () => {
       .toBe('Bid for evaluation: Technical bid BID02-0000001-T — RFQ RFQ02-0000001');
   });
 });
+
+describe('Send for Evaluation — who are the approvers', () => {
+  const { BidOpeningAuthorization } = jest.requireActual('../bid-opening-authorizers/entities/bid-opening-authorization.entity');
+  const { BidOpeningAuthorizedUser } = jest.requireActual('../bid-opening-authorizers/entities/bid-opening-authorized-user.entity');
+  const { MaterialRequisitionParticipant } = jest.requireActual('../material-requisition/entities/material-requisition-participant.entity');
+  const { User } = jest.requireActual('../user/entity/user.entity');
+
+  function serviceWith(o: { authorization?: any; authorizers?: any[]; mrApprovers?: any[]; users?: any[] }) {
+    const userQuery: any = { ids: [] as string[] };
+    const qb: any = {
+      where: jest.fn((_: string, p: any) => { userQuery.ids = p.ids; return qb; }),
+      andWhere: jest.fn(() => qb),
+      getMany: jest.fn(async () => (o.users ?? []).filter((u) => userQuery.ids.includes(u.id))),
+    };
+    const authorizedFind = jest.fn(async () => o.authorizers ?? []);
+    const repos = new Map<any, any>([
+      [BidOpeningAuthorization, { findOne: jest.fn(async () => o.authorization ?? null) }],
+      [BidOpeningAuthorizedUser, { find: authorizedFind }],
+      [MaterialRequisitionParticipant, { find: jest.fn(async () => o.mrApprovers ?? []) }],
+      [User, { createQueryBuilder: () => qb }],
+    ]);
+    const service = new RfqBidService({} as any, {} as any, { getRepository: (e: any) => repos.get(e) } as any, {} as any, {} as any, {} as any, {} as any);
+    return { service, authorizedFind };
+  }
+  const user = (id: string, email: string) => ({ id, email, first_name: id.toUpperCase(), last_name: '' });
+
+  it('emails the project\'s internal Bid Opening Authorizers (valid today) and the requisition approvers, once each', async () => {
+    const { service, authorizedFind } = serviceWith({
+      authorization: { id: 'a1', validFrom: '2026-01-01', validUntil: null },
+      authorizers: [
+        { userId: 'u1', validFrom: '2026-01-01', validUntil: null },
+        { userId: 'u2', validFrom: '2999-01-01', validUntil: null }, // not valid yet
+        { userId: 'u3', validFrom: '2026-01-01', validUntil: '2026-02-01' }, // expired
+      ],
+      mrApprovers: [{ userId: 'u4' }, { userId: 'u1' }],
+      users: [user('u1', 'one@x.com'), user('u2', 'two@x.com'), user('u3', 'three@x.com'), user('u4', 'four@x.com')],
+    });
+    const out = await service.approversOf('o1', { projectId: 'p1', requisitions: [{ requisitionId: 'mr1' }] } as any);
+    expect(out.map((u) => u.email).sort()).toEqual(['four@x.com', 'one@x.com']);
+    // Only active, internal authorizers are read.
+    expect(authorizedFind).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ authorizationId: 'a1', status: 'ACTIVE', userType: 'INTERNAL' }),
+    }));
+  });
+
+  it('finds the project authorizers even when the RFQ has no material requisition', async () => {
+    const { service } = serviceWith({
+      authorization: { id: 'a1', validFrom: '2026-01-01', validUntil: null },
+      authorizers: [{ userId: 'u1', validFrom: '2026-01-01', validUntil: null }],
+      users: [user('u1', 'one@x.com')],
+    });
+    expect((await service.approversOf('o1', { projectId: 'p1', requisitions: [] } as any)).map((u) => u.email)).toEqual(['one@x.com']);
+  });
+
+  it('no authorization valid today and no requisition approver: nobody', async () => {
+    const { service } = serviceWith({ authorization: { id: 'a1', validFrom: '2026-01-01', validUntil: '2026-01-31' }, users: [user('u1', 'one@x.com')] });
+    expect(await service.approversOf('o1', { projectId: 'p1', requisitions: [] } as any)).toEqual([]);
+  });
+});
