@@ -48,23 +48,29 @@ describe('RFQ material sources', () => {
   const upload = (n = 1) => Array.from({ length: n }, () => ({ source: RfqItemSource.FILE_UPLOAD, description: 'Pipe', uom: 'M', rfqQuantity: 1 }));
   const message = (fn: () => void) => { try { fn(); return 'ok'; } catch (e: any) { return e instanceof BadRequestException ? e.message : 'other'; } };
 
-  it('Purchase Order is refused until the Purchase Order module exists', () => {
-    expect(message(() => svc.assertSource(RfqItemSource.PURCHASE_ORDER, 0, [], RfqNdaScope.BUDGETARY))).toBe(PURCHASE_ORDER_SOURCE_MESSAGE);
+  it('Purchase Order lines are refused until the Purchase Order module exists', () => {
+    expect(message(() => svc.assertSource(RfqItemSource.MATERIAL_REQUISITION, 0,
+      [{ source: RfqItemSource.PURCHASE_ORDER, rfqQuantity: 1 }], RfqNdaScope.BUDGETARY))).toBe(PURCHASE_ORDER_SOURCE_MESSAGE);
   });
 
-  it('Upload File for every type of bid, with uploaded lines only and no requisitions', () => {
+  it('one price schedule mixes requisitions, Material Master and uploaded lines, for every type of bid', () => {
+    const mixed = [
+      { source: RfqItemSource.MATERIAL_REQUISITION, requisitionItemId: 'l1', rfqQuantity: 1 },
+      { source: RfqItemSource.MATERIAL_MASTER, materialId: 'm1', rfqQuantity: 1 },
+      ...upload(2),
+    ];
     for (const type of [RfqNdaScope.BUDGETARY, RfqNdaScope.TECHNICAL, RfqNdaScope.COMMERCIAL, RfqNdaScope.TECHNICAL_AND_COMMERCIAL, null]) {
-      expect(message(() => svc.assertSource(RfqItemSource.FILE_UPLOAD, 0, upload(), type))).toBe('ok');
+      expect(message(() => svc.assertSource(RfqItemSource.MATERIAL_REQUISITION, 3, mixed as any, type))).toBe('ok');
     }
-    expect(message(() => svc.assertSource(RfqItemSource.FILE_UPLOAD, 1, upload(), RfqNdaScope.BUDGETARY))).toContain('remove the material requisitions');
-    expect(message(() => svc.assertSource(RfqItemSource.FILE_UPLOAD, 0,
-      [{ source: RfqItemSource.MATERIAL_MASTER, materialId: 'x', rfqQuantity: 1 }], RfqNdaScope.BUDGETARY))).toContain('uploaded material list');
-    expect(message(() => svc.assertSourceType(RfqItemSource.FILE_UPLOAD, RfqNdaScope.COMMERCIAL))).toBe('ok');
+    // Requisitions selected alongside uploaded lines are fine too.
+    expect(message(() => svc.assertSource(RfqItemSource.FILE_UPLOAD, 2, upload(), RfqNdaScope.COMMERCIAL))).toBe('ok');
   });
 
-  it('the other sources still work with any type', () => {
-    expect(message(() => svc.assertSource(RfqItemSource.MATERIAL_MASTER, 0, [{ source: RfqItemSource.MATERIAL_MASTER, materialId: 'x', rfqQuantity: 1 }], RfqNdaScope.TECHNICAL))).toBe('ok');
-    expect(message(() => svc.assertSource(RfqItemSource.MATERIAL_REQUISITION, 1, [], RfqNdaScope.COMMERCIAL))).toBe('ok');
+  it('materialSource summarizes the lines: the one source, or the most common', () => {
+    expect(RfqService.primarySource([])).toBe(RfqItemSource.MATERIAL_REQUISITION);
+    expect(RfqService.primarySource(upload(2) as any)).toBe(RfqItemSource.FILE_UPLOAD);
+    expect(RfqService.primarySource([...upload(1), { source: RfqItemSource.MATERIAL_MASTER }, { source: RfqItemSource.MATERIAL_MASTER }] as any))
+      .toBe(RfqItemSource.MATERIAL_MASTER);
   });
 });
 

@@ -17,9 +17,7 @@ import { RfqNotificationService } from './rfq-notification.service';
 import { MaterialRequisitionParticipant } from '../material-requisition/entities/material-requisition-participant.entity';
 import { RequisitionParticipantRole } from '../material-requisition/enums/material-requisition.enums';
 import { User } from '../user/entity/user.entity';
-import { BidOpeningAuthorization } from '../bid-opening-authorizers/entities/bid-opening-authorization.entity';
-import { BidOpeningAuthorizedUser } from '../bid-opening-authorizers/entities/bid-opening-authorized-user.entity';
-import { AuthorizationStatus, AuthorizedUserStatus, AuthorizedUserType } from '../bid-opening-authorizers/enums/bid-opening.enums';
+import { projectAuthorizerIds } from '../bid-opening-authorizers/project-authorizers';
 import { BidListItemDto, BidListQueryDto, BidListResponseDto, BidRecordDto, BidRfqDetailDto, BidRevisionDto } from './dto/rfq-bid.dto';
 
 /** Revisions whose bids are history: kept, never sent for evaluation. */
@@ -396,19 +394,8 @@ export class RfqBidService {
       .map((u) => ({ name: [u.first_name, u.last_name].filter(Boolean).join(' ').trim() || u.email, email: u.email }));
   }
 
-  /** The internal users of the project's active Bid Opening authorization, valid today. */
-  private async projectAuthorizerIds(organizationId: string, projectId: string | null | undefined): Promise<string[]> {
-    if (!projectId) return [];
-    const on = new Date().toISOString().slice(0, 10);
-    const authorization = await this.dataSource.getRepository(BidOpeningAuthorization).findOne({
-      where: { organizationId, projectId, isDeleted: false, status: AuthorizationStatus.ACTIVE },
-    });
-    if (!authorization || authorization.validFrom > on || (authorization.validUntil && authorization.validUntil < on)) return [];
-    const rows = await this.dataSource.getRepository(BidOpeningAuthorizedUser).find({
-      where: { authorizationId: authorization.id, status: AuthorizedUserStatus.ACTIVE, userType: AuthorizedUserType.INTERNAL },
-      select: { id: true, userId: true, validFrom: true, validUntil: true },
-    });
-    return rows.filter((r) => r.validFrom <= on && (!r.validUntil || r.validUntil >= on)).map((r) => r.userId);
+  private projectAuthorizerIds(organizationId: string, projectId: string | null | undefined): Promise<string[]> {
+    return projectAuthorizerIds(this.dataSource, organizationId, projectId);
   }
 
   /** The approvers of the material requisitions the RFQ was raised from. */

@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { User } from '../user/entity/user.entity';
+import { BidOpeningAuthorization } from '../bid-opening-authorizers/entities/bid-opening-authorization.entity';
 import { CustomLoggerService } from '../logger/custom-logger.service';
 import { WorkflowTrackingService } from '../workflow-tracking/workflow-tracking.service';
 import { MaterialRequisition } from './entities/material-requisition.entity';
@@ -31,7 +32,7 @@ const participant = (
 
 const requisition = (extra: Partial<MaterialRequisition> = {}) => ({
   id: MR_ID, organizationId: ORG, mrNumber: 'MR-1', trackingId: 'TRK-2026-0001', reviewRound: 1,
-  status: MaterialRequisitionStatus.UNDER_REVIEW, createdBy: REQUESTER.email, lockedAt: null, ...extra,
+  status: MaterialRequisitionStatus.UNDER_REVIEW, createdBy: REQUESTER.email, lockedAt: null, projectId: 'prj-1', ...extra,
 }) as MaterialRequisition;
 
 const user = (actor: RequisitionActor, extra: Record<string, unknown> = {}) => ({
@@ -45,6 +46,8 @@ describe('MaterialRequisitionWorkflowService', () => {
   let participants: MaterialRequisitionParticipant[];
   let users: any[];
   let manager: any;
+  /** User ids authorized for the project in Bid Opening Authorizers. */
+  let authorizerIds: string[];
   let tracking: { record: jest.Mock; eventsFor: jest.Mock; generateTrackingId: jest.Mock; backfill: jest.Mock };
   let notifier: Record<string, jest.Mock>;
 
@@ -56,6 +59,10 @@ describe('MaterialRequisitionWorkflowService', () => {
       participant(A1, RequisitionParticipantRole.APPROVER),
     ];
     users = [user(REQUESTER), user(R1), user(R2), user(A1), user(R3), user(A2)];
+    authorizerIds = users.map((u) => u.id);
+    const authorizerRepos = (entity: any) => (entity === BidOpeningAuthorization
+      ? { findOne: jest.fn(async () => ({ id: 'auth-1', validFrom: '2020-01-01', validUntil: null })) }
+      : { find: jest.fn(async () => authorizerIds.map((userId) => ({ userId, validFrom: '2020-01-01', validUntil: null }))) });
 
     manager = {
       findOne: jest.fn(async (entity: any) => (entity === MaterialRequisition ? mr : null)),
@@ -66,6 +73,7 @@ describe('MaterialRequisitionWorkflowService', () => {
       create: jest.fn((_e: any, v: any) => ({ ...v })),
       delete: jest.fn(async () => undefined),
       update: jest.fn(async () => undefined),
+      getRepository: authorizerRepos,
     };
     tracking = {
       record: jest.fn(async () => undefined),
@@ -94,6 +102,7 @@ describe('MaterialRequisitionWorkflowService', () => {
         {
           provide: getRepositoryToken(User),
           useValue: {
+            manager: { getRepository: (e: any) => manager.getRepository(e) },
             find: jest.fn(async (opts: any) => {
               const ids: string[] = opts?.where?.id?._value ?? users.map((u) => u.id);
               return users.filter((u) => ids.includes(u.id));
@@ -111,6 +120,22 @@ describe('MaterialRequisitionWorkflowService', () => {
   const flush = () => new Promise((r) => setImmediate(r));
 
   describe('participants', () => {
+    it('refuses a reviewer or approver who is not a Bid Opening Authorizer of the project (only people being added)', async () => {
+      authorizerIds = [R1.userId, R2.userId, A1.userId];
+      await expect(service.replaceParticipants(manager, mr, [R1.userId, R3.userId], [A1.userId], REQUESTER))
+        .rejects.toThrow(/not authorized for this project in Bid Opening Authorizers/);
+      // People already on the requisition are not re-checked.
+      authorizerIds = [];
+      await expect(service.replaceParticipants(manager, mr, [R2.userId, R1.userId], [A1.userId], REQUESTER)).resolves.toBeDefined();
+    });
+
+    it("offers only the project's internal Bid Opening Authorizers; no project, nobody", async () => {
+      authorizerIds = [R1.userId, A1.userId];
+      const options = await service.userOptions('org-1', 'prj-1');
+      expect(options.map((o) => o.id).sort()).toEqual([R1.userId, A1.userId].sort());
+      expect(await service.userOptions('org-1', null)).toEqual([]);
+    });
+
     const savedRows = () => manager.save.mock.calls
       .filter((c: any[]) => c[0] === MaterialRequisitionParticipant)
       .map((c: any[]) => c[1]);

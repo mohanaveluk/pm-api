@@ -8,6 +8,7 @@ import { NotificationDetail, NotificationService } from '../notification/notific
 import { EmailHistory } from 'src/shared/email/entities/email-history.entity';
 import { WorkflowEvent } from '../workflow-tracking/entities/workflow-event.entity';
 import { User } from '../user/entity/user.entity';
+import { projectAuthorizerIds } from '../bid-opening-authorizers/project-authorizers';
 import { CustomLoggerService } from '../logger/custom-logger.service';
 import { WorkflowTrackingService } from '../workflow-tracking/workflow-tracking.service';
 import { WorkflowAction, WorkflowEntityType } from '../workflow-tracking/enums/workflow-tracking.enums';
@@ -206,10 +207,16 @@ export class MaterialRequisitionWorkflowService implements OnModuleInit {
 
   // ── Who can be assigned ──────────────────────────────────────────
 
-  /** Active internal users of the organization, for the reviewer / approver pickers. */
-  async userOptions(organizationId: string): Promise<RequisitionUserOptionDto[]> {
+  /**
+   * The reviewer / approver pickers: active internal users of the organization
+   * who are authorized for the project through Bid Opening Authorizers (see
+   * projectAuthorizerIds). No project, or no authorizer: nobody.
+   */
+  async userOptions(organizationId: string, projectId: string | null | undefined): Promise<RequisitionUserOptionDto[]> {
+    const ids = await projectAuthorizerIds(this.userRepo.manager, organizationId, projectId);
+    if (!ids.length) return [];
     const users = await this.userRepo.find({
-      where: { organizationId, is_internal: 1, is_active: 1, is_deleted: false },
+      where: { id: In(ids), organizationId, is_internal: 1, is_active: 1, is_deleted: false },
       relations: { role: true },
       order: { first_name: 'ASC', last_name: 'ASC' },
     });
@@ -278,6 +285,7 @@ export class MaterialRequisitionWorkflowService implements OnModuleInit {
     const known = new Set(existing.map((p) => p.userId));
     const added = [...new Set([...reviewers, ...approvers])].filter((id) => !known.has(id));
     const users = await this.assertInternalUsers(mr.organizationId, added);
+    await this.assertProjectAuthorizers(manager, mr, added, users);
     const nameOf = (id: string) => existing.find((p) => p.userId === id)?.userName
       ?? (users.get(id) ? this.userName(users.get(id)!) : id);
 
@@ -766,6 +774,22 @@ export class MaterialRequisitionWorkflowService implements OnModuleInit {
         comments: e.comments,
         at: e.createdAt,
       }));
+  }
+
+  /**
+   * Reviewers and approvers are chosen from the project's Bid Opening
+   * Authorizers — enforced here, not only in the picker. Only people being
+   * added are checked, like assertInternalUsers.
+   */
+  private async assertProjectAuthorizers(manager: EntityManager, mr: MaterialRequisition, added: string[], users: Map<string, User>): Promise<void> {
+    if (!added.length) return;
+    const allowed = new Set(await projectAuthorizerIds(manager, mr.organizationId, mr.projectId));
+    const refused = added.filter((id) => !allowed.has(id));
+    if (!refused.length) return;
+    const names = refused.map((id) => (users.get(id) ? this.userName(users.get(id)!) : id)).join(', ');
+    throw new BadRequestException(
+      `${names} ${refused.length === 1 ? 'is' : 'are'} not authorized for this project in Bid Opening Authorizers and cannot review or approve`,
+    );
   }
 
   private async assertInternalUsers(organizationId: string, ids: string[]): Promise<Map<string, User>> {
