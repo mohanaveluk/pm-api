@@ -227,8 +227,9 @@ export interface RfqPdfBid { type: RfqBidType; bidNumber: string; submittedAt: D
  * vendorCopy: the buyer's copy for the one vendor left in the RFQ (addressed to it, no vendor table).
  * content: 'quotation' leaves out the buyer's package (instructions, scope, specifications, items, documents).
  * bid: a bid record's PDF — the RFQ reference and that vendor's submission for that bid type only.
+ * part: one bid of a two-part RFQ's submission (the vendor's Technical or Commercial Bid) — same scope as a bid record.
  */
-export interface RfqPdfOptions { vendorCopy?: boolean; content?: RfqPdfContent; bid?: RfqPdfBid }
+export interface RfqPdfOptions { vendorCopy?: boolean; content?: RfqPdfContent; bid?: RfqPdfBid; part?: RfqBidType }
 
 /** Which parts of a vendor's submission are printed. */
 interface ResponseScope { prices: boolean; technical: boolean; commercial: boolean }
@@ -238,6 +239,12 @@ const BID_TYPE_LABELS: Record<RfqBidType, string> = {
   [RfqBidType.TECHNICAL]: 'Technical Bid (Unpriced)',
   [RfqBidType.COMMERCIAL]: 'Commercial Bid (Priced)',
   [RfqBidType.BUDGETARY]: 'Budgetary Bid (Priced)',
+};
+
+/** Title of one bid of a two-part RFQ (what the vendor sees on its screen too). */
+const PART_TITLES: Partial<Record<RfqBidType, string>> = {
+  [RfqBidType.TECHNICAL]: 'TECHNICAL BID',
+  [RfqBidType.COMMERCIAL]: 'COMMERCIAL BID',
 };
 
 @Injectable()
@@ -257,10 +264,11 @@ export class RfqPdfService {
    * "RFQ02-0000001-Rev0-Full-RFQ.pdf" / "RFQ02-0000001-Rev0-Vendor-Quotation.pdf", with the vendor
    * when the copy is for one: "RFQ02-0000001-Rev0-Vendor-Quotation-Gulf-Steel.pdf". Never the RFQ type or sealing.
    */
-  fileName(rfq: Pick<RfqResponseDto, 'rfqNumber' | 'revisionNo'>, vendorName?: string | null, content: RfqPdfContent = 'full'): string {
+  fileName(rfq: Pick<RfqResponseDto, 'rfqNumber' | 'revisionNo'>, vendorName?: string | null, content: RfqPdfContent = 'full', part?: RfqBidType | null): string {
     const vendor = vendorName ? `-${RfqPdfService.safe(vendorName).slice(0, 60)}` : '';
     const kind = content === 'quotation' ? 'Vendor-Quotation' : 'Full-RFQ';
-    return `${RfqPdfService.safe(rfq.rfqNumber)}-Rev${rfq.revisionNo}-${kind}${vendor}.pdf`;
+    const bid = part === RfqBidType.TECHNICAL ? '-Technical-Bid' : part === RfqBidType.COMMERCIAL ? '-Commercial-Bid' : '';
+    return `${RfqPdfService.safe(rfq.rfqNumber)}-Rev${rfq.revisionNo}-${kind}${bid}${vendor}.pdf`;
   }
 
   /** "RFQ02-0000001-Rev1-Technical-Bid-Gulf-Steel.pdf" — internal (Bids) only. */
@@ -274,7 +282,7 @@ export class RfqPdfService {
   }
 
   /** The parts of a submission a bid record covers: Technical — no prices, no commercial terms; Commercial — no technical offer. */
-  static scopeOf(bid?: RfqPdfBid): ResponseScope {
+  static scopeOf(bid?: Pick<RfqPdfBid, 'type'>): ResponseScope {
     if (!bid) return WHOLE_RESPONSE;
     if (bid.type === RfqBidType.TECHNICAL) return { prices: false, technical: true, commercial: false };
     if (bid.type === RfqBidType.COMMERCIAL) return { prices: true, technical: false, commercial: true };
@@ -290,7 +298,7 @@ export class RfqPdfService {
     const confidential = rfq.permissions?.viewer === 'VENDOR' || (!!options.vendorCopy && !options.bid);
     // The vendor quotation only (and a bid record): no instructions, scope, specifications, items or documents.
     const quotationOnly = options.content === 'quotation' || !!options.bid;
-    const scope = RfqPdfService.scopeOf(options.bid);
+    const scope = RfqPdfService.scopeOf(options.bid ?? (options.part ? { type: options.part } : undefined));
     let n = 0;
 
     const content: Content[] = [
@@ -300,7 +308,7 @@ export class RfqPdfService {
           {
             stack: [
               { text: organizationName ?? '', style: 'org' },
-              { text: options.bid ? BID_TYPE_LABELS[options.bid.type].toUpperCase() : quotationOnly ? 'VENDOR QUOTATION' : 'REQUEST FOR QUOTATION', style: 'title' },
+              { text: options.bid ? BID_TYPE_LABELS[options.bid.type].toUpperCase() : options.part ? PART_TITLES[options.part] : quotationOnly ? 'VENDOR QUOTATION' : 'REQUEST FOR QUOTATION', style: 'title' },
               { text: rfq.subject ?? '', style: 'subtitle' },
             ],
           },

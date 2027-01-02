@@ -97,6 +97,10 @@ export class RfqVendor {
 
   // ── Response ─────────────────────────────────────────────────────
 
+  /** The vendor's own reference number for its quotation (typed by the vendor; not a price). */
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  quotationReference: string | null;
+
   /** Currency of the vendor's unit and total prices (ISO 4217). */
   @Column({ type: 'varchar', length: 3, nullable: true })
   quotedCurrency: string | null;

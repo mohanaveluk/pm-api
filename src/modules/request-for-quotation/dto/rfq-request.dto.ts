@@ -316,6 +316,11 @@ export class RfqVendorCommercialTermsDto {
 }
 
 export class RfqVendorResponseDto {
+  @ApiPropertyOptional({ nullable: true, example: 'QT-2027-0042', description: 'The vendor\'s own reference number for this quotation' })
+  @IsOptional() @IsString() @MaxLength(100)
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  quotationReference?: string | null;
+
   @ApiPropertyOptional({ nullable: true, example: 'EUR' })
   @IsOptional() @Matches(/^[A-Za-z]{3}$/, { message: 'quotedCurrency must be a 3-letter currency code' })
   @Transform(({ value }) => (typeof value === 'string' ? value.toUpperCase() : value))

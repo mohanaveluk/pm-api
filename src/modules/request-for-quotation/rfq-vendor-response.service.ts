@@ -236,6 +236,7 @@ export class RfqVendorResponseService {
     }
 
     const currency = dto.quotedCurrency !== undefined ? (dto.quotedCurrency || null) : own.quotedCurrency;
+    const quotationReference = dto.quotationReference !== undefined ? (dto.quotationReference?.trim() || null) : own.quotationReference;
     const commercialTerms = dto.commercialTerms !== undefined ? RfqVendorResponseService.commercialTerms(dto.commercialTerms) : undefined;
     const additionalTerms = dto.additionalTerms !== undefined ? RfqVendorResponseService.additionalTerms(dto.additionalTerms) : undefined;
     const technical = dto.technicalDocuments !== undefined
@@ -288,6 +289,7 @@ export class RfqVendorResponseService {
 
       await manager.update(RfqVendor, { id: own.id }, {
         quotedCurrency: currency,
+        quotationReference,
         ...(commercialTerms !== undefined ? { commercialTerms } : {}),
         ...(additionalTerms !== undefined ? { additionalTerms } : {}),
         ...(dto.submit ? {

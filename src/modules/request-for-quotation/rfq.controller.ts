@@ -18,7 +18,7 @@ import { RfqVendorResponseService } from './rfq-vendor-response.service';
 import { RfqShareService } from './rfq-share.service';
 import { RfqAccessAuditService, accessContextOf } from '../rfq-access-audit/rfq-access-audit.service';
 import { RfqAccessEvent } from '../rfq-access-audit/rfq-access-audit.enums';
-import { RFQ_BUYER_ROLES, RFQ_READER_ROLES, RFQ_VENDOR_ROLE } from './enums/rfq.enums';
+import { RFQ_BUYER_ROLES, RFQ_READER_ROLES, RFQ_VENDOR_ROLE, RfqBidType } from './enums/rfq.enums';
 import {
   CreateRfqDto, ExtendRfqBidClosingDto, RfqAcknowledgementDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto, RfqRequisitionOptionsQueryDto,
   RfqShareResponseDto, RfqVendorOptionsQueryDto, RfqVendorResponseDto, UpdateRfqDto, UpdateRfqStatusDto,
@@ -249,15 +249,18 @@ export class RfqController {
   @ApiQuery({ name: 'vendor', required: false, description: 'rfq_vendors id: the copy for this vendor only (company users)' })
   @ApiQuery({ name: 'withResponse', required: false, description: 'With the vendor copy: include its response (default true)' })
   @ApiQuery({ name: 'content', required: false, enum: ['full', 'quotation'], description: 'full (default): the RFQ package and the quotation(s); quotation: the vendor quotation only' })
+  @ApiQuery({ name: 'part', required: false, enum: ['technical', 'commercial'], description: 'Two-part RFQs only: just the Technical Bid (no prices) or the Commercial Bid of the submission' })
   async pdf(
     @Param('id', ParseUUIDPipe) id: string, @ActiveProject() project: ActiveProjectContext | undefined, @Request() req: any,
     @Query('vendor', new ParseUUIDPipe({ optional: true })) vendor?: string, @Query('withResponse') withResponse?: string,
-    @Query('content') content?: string,
+    @Query('content') content?: string, @Query('part') part?: string,
   ): Promise<StreamableFile> {
     await this.inProject(req, project, id);
     if (content !== undefined && content !== 'full' && content !== 'quotation') throw new BadRequestException('content must be full or quotation');
+    if (part !== undefined && part !== 'technical' && part !== 'commercial') throw new BadRequestException('part must be technical or commercial');
     const { fileName, buffer, rfq } = await this.service.pdf(req.user.organizationId, id, actorOf(req), {
       rfqVendorId: vendor ?? null, withResponse: withResponse !== 'false', content: content as 'full' | 'quotation' | undefined,
+      part: part === 'technical' ? RfqBidType.TECHNICAL : part === 'commercial' ? RfqBidType.COMMERCIAL : null,
     });
     await this.auditRead(req, rfq, 'RFQ_PDF');
     req.res?.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
