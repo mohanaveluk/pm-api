@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
-  ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiParam, ApiResponse, ApiTags,
+  ApiQuery, ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiParam, ApiResponse, ApiTags,
 } from '@nestjs/swagger';
 import { memoryStorage } from 'multer';
 import { JwtAuthGuard } from 'src/common/guards/jwt-auth.guard';
@@ -168,10 +168,14 @@ export class MaterialRequisitionController {
 
   @Get('participant-options')
   @Roles(...INTERNAL)
-  @ApiOperation({ summary: 'Internal users who can be assigned as reviewers or approvers' })
+  @ApiOperation({ summary: 'Reviewers / approvers to choose from: the project\'s internal Bid Opening Authorizers' })
+  @ApiQuery({ name: 'projectId', required: false, description: 'The requisition\'s project; without it the list is empty' })
   @ApiResponse({ status: 200, type: [RequisitionUserOptionDto] })
-  async participantOptions(@Request() req: any): Promise<ResponseDto<RequisitionUserOptionDto[]>> {
-    return ResponseDto.success(await this.service.participantOptions(req.user.organizationId));
+  async participantOptions(
+    @Request() req: any,
+    @Query('projectId', new ParseUUIDPipe({ optional: true })) projectId?: string,
+  ): Promise<ResponseDto<RequisitionUserOptionDto[]>> {
+    return ResponseDto.success(await this.service.participantOptions(req.user.organizationId, projectId, actorOf(req)));
   }
 
   @Get('materials')

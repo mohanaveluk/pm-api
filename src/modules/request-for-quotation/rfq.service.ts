@@ -728,7 +728,7 @@ export class RfqService implements OnModuleInit {
     this.assertBidClosing(dto.bidClosingDate);
     RfqService.assertSealedType(dto.sealedBid === true, dto.ndaScope ?? null);
     this.assertLetter({ vendorCount: vendors.length, bidClosingDate: dto.bidClosingDate ?? null });
-    const materialSource = dto.materialSource ?? RfqItemSource.MATERIAL_REQUISITION;
+    const materialSource = RfqService.primarySource(dto.items ?? [], dto.materialSource ?? RfqItemSource.MATERIAL_REQUISITION);
 
     const requisitions = await this.assertRequisitions(organizationId, dto.requisitionIds ?? [], project.id);
     this.assertSource(materialSource, requisitions.length, dto.items ?? [], dto.ndaScope ?? null);
@@ -836,10 +836,10 @@ export class RfqService implements OnModuleInit {
         rfqNumber: dto.rfqNumber !== undefined && rfq.revisionNo === 0 ? dto.rfqNumber : undefined,
       });
     }
-    const materialSource = dto.materialSource ?? rfq.materialSource ?? RfqItemSource.MATERIAL_REQUISITION;
-    if (dto.materialSource !== undefined && dto.materialSource !== rfq.materialSource && dto.items === undefined) {
-      throw new BadRequestException('Send the price-schedule items together with the new material source');
-    }
+    // Sources mix on one price schedule; materialSource only summarizes the lines.
+    const materialSource = dto.items !== undefined
+      ? RfqService.primarySource(dto.items, rfq.materialSource ?? RfqItemSource.MATERIAL_REQUISITION)
+      : rfq.materialSource ?? RfqItemSource.MATERIAL_REQUISITION;
 
     const requisitionIds = dto.requisitionIds ?? rfq.requisitions.map((r) => r.requisitionId);
     const requisitions = await this.assertRequisitions(organizationId, requisitionIds, project.id);
@@ -1009,7 +1009,6 @@ export class RfqService implements OnModuleInit {
     if (dto.projectId !== undefined && dto.projectId !== rfq.projectId) locked.push('the project');
     if (dto.sealedBid !== undefined && dto.sealedBid !== rfq.sealedBid) locked.push('Sealed Bid');
     if (dto.ndaScope !== undefined && dto.ndaScope !== rfq.ndaScope) locked.push('the RFQ Type');
-    if (dto.materialSource !== undefined && dto.materialSource !== (rfq.materialSource ?? RfqItemSource.MATERIAL_REQUISITION)) locked.push('the material source');
     if (dto.rfqNumber != null && blank(dto.rfqNumber) && blank(dto.rfqNumber) !== rfq.rfqNumber) locked.push('the RFQ number');
     if (dto.vendorIds !== undefined && !dto.vendorIds.length) locked.push('the vendors it was sent to');
     if (locked.length) {
@@ -1615,29 +1614,29 @@ export class RfqService implements OnModuleInit {
   }
 
   /**
-   * Every line follows the RFQ's material source: requisition lines (from the
-   * selected requisitions) or Material Master lines (no requisition) — never both.
+   * The price schedule collects lines from any mix of sources — several
+   * material requisitions (all or some of their lines), the Material Master
+   * and uploaded material lists — on one RFQ. Each line is checked in
+   * resolveItems (requisition balance, active material, no material twice).
+   * Purchase Order lines wait for the Purchase Order module.
    */
-  private assertSource(source: RfqItemSource, requisitionCount: number, items: RfqItemDto[], typeOfBid: RfqTypeOfBid | null): void {
+  private assertSource(_source: RfqItemSource, _requisitionCount: number, items: RfqItemDto[], _typeOfBid: RfqTypeOfBid | null): void {
     const sourceOf = (it: RfqItemDto) => it.source ?? RfqItemSource.MATERIAL_REQUISITION;
-    this.assertSourceType(source, typeOfBid);
-    if (source === RfqItemSource.FILE_UPLOAD) {
-      if (requisitionCount) {
-        throw new BadRequestException('The material source is Upload File — remove the material requisitions, or switch the source to Material Requisition');
-      }
-      if (items.some((it) => sourceOf(it) !== RfqItemSource.FILE_UPLOAD)) {
-        throw new BadRequestException('The material source is Upload File — every price-schedule line must come from the uploaded material list');
-      }
-    } else if (source === RfqItemSource.MATERIAL_MASTER) {
-      if (requisitionCount) {
-        throw new BadRequestException('The material source is Material Master — remove the material requisitions, or switch the source to Material Requisition');
-      }
-      if (items.some((it) => sourceOf(it) !== RfqItemSource.MATERIAL_MASTER)) {
-        throw new BadRequestException('The material source is Material Master — every price-schedule line must come from the Material Master');
-      }
-    } else if (items.some((it) => sourceOf(it) !== RfqItemSource.MATERIAL_REQUISITION)) {
-      throw new BadRequestException('The material source is Material Requisition — every price-schedule line must come from a selected requisition');
+    if (items.some((it) => !AVAILABLE_ITEM_SOURCES.includes(sourceOf(it)))) throw new BadRequestException(PURCHASE_ORDER_SOURCE_MESSAGE);
+  }
+
+  /**
+   * The RFQ's materialSource is informational now that sources mix: the one
+   * source of every line, or of the most lines (requisition when empty).
+   */
+  static primarySource(items: Array<Pick<RfqItemDto, 'source'>>, fallback: RfqItemSource = RfqItemSource.MATERIAL_REQUISITION): RfqItemSource {
+    if (!items.length) return fallback;
+    const counts = new Map<RfqItemSource, number>();
+    for (const it of items) {
+      const s = it.source ?? RfqItemSource.MATERIAL_REQUISITION;
+      counts.set(s, (counts.get(s) ?? 0) + 1);
     }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
   }
 
   /** Purchase Orders wait for their module. Every other source is open to every type of bid. */

@@ -309,9 +309,21 @@ export class MaterialRequisitionService {
     };
   }
 
-  /** Internal users who can be picked as reviewers or approvers. */
-  participantOptions(organizationId: string) {
-    return this.workflow.userOptions(organizationId);
+  /**
+   * Who can be picked as reviewers or approvers: the project's internal Bid
+   * Opening Authorizers. Only for a project the user can see.
+   */
+  async participantOptions(organizationId: string, projectId: string | null | undefined, actor?: RequisitionActor) {
+    if (!projectId) return [];
+    if (actor && this.projectAccess) {
+      const project = await this.projectRepo.findOne({ where: { id: projectId, organizationId, isDeleted: false } });
+      if (!project || !(await this.projectAccess.canSee(organizationId, project, {
+        userId: actor.userId, email: actor.email, role: actor.role,
+      }))) {
+        throw new NotFoundException('Project not found');
+      }
+    }
+    return this.workflow.userOptions(organizationId, projectId);
   }
 
   /** The project a requisition belongs to (404 when it does not exist in the organization). */
