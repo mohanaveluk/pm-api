@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
-  RfqBidStatus, RfqChecklistSection, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqItemSource, RfqNdaScope, RfqStatus,
+  RfqBidStatus, RfqBidType, RfqChecklistSection, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqItemSource, RfqNdaScope, RfqStatus,
   RfqVendorStatus,
 } from '../enums/rfq.enums';
 import { WorkflowEventResponseDto } from '../../workflow-tracking/dto/workflow-event-response.dto';
@@ -144,6 +144,7 @@ export class RfqVendorEntryDto {
   @ApiPropertyOptional() emailError: string | null;
   @ApiPropertyOptional() acknowledgedAt: Date | null;
   @ApiPropertyOptional() respondedAt: Date | null;
+  @ApiPropertyOptional({ description: 'The vendor\'s own quotation reference' }) quotationReference: string | null;
   @ApiPropertyOptional() quotedCurrency: string | null;
   @ApiPropertyOptional({ description: 'Bid lines plus other charges (optional charges excluded), in the quoted currency' }) quotedTotal: number | null;
   @ApiPropertyOptional({ description: 'Bid lines in USD' }) quotedTotalUsd: number | null;
@@ -213,6 +214,7 @@ export class RfqListItemDto {
   @ApiPropertyOptional({ description: 'Company users only — null for a vendor account' }) sealedBid: boolean | null;
   @ApiPropertyOptional({ enum: RfqNdaScope, description: 'RFQ Type — company users only, null for a vendor account' }) ndaScope: RfqNdaScope | null;
   @ApiProperty({ description: 'Whether the vendor quotes prices (false for a Technical RFQ) — what a vendor gets instead of the RFQ Type' }) pricesRequested: boolean;
+  @ApiProperty({ enum: RfqBidType, isArray: true, description: 'The bids the vendor submits: Technical and Commercial for a two-part RFQ, otherwise one' }) bidParts: RfqBidType[];
   @ApiProperty({ enum: RfqItemSource, description: 'Where the price-schedule materials come from' }) materialSource: RfqItemSource;
   @ApiProperty({ type: [RfqRequisitionRefDto] }) requisitions: RfqRequisitionRefDto[];
   @ApiProperty() itemCount: number;

@@ -3,7 +3,7 @@ import { Rfq } from './entities/rfq.entity';
 import { RfqDocument } from './entities/rfq-document.entity';
 import { RfqItem } from './entities/rfq-item.entity';
 import { RfqVendor } from './entities/rfq-vendor.entity';
-import { PRICE_FREE_TYPES, RFQ_DEFAULT_CHECKLIST, RfqBidStatus, RfqChecklistSection, RfqDocumentSection, RfqItemSource, RfqVendorStatus } from './enums/rfq.enums';
+import { PRICE_FREE_TYPES, RFQ_DEFAULT_CHECKLIST, bidTypesFor, RfqBidStatus, RfqChecklistSection, RfqDocumentSection, RfqItemSource, RfqVendorStatus } from './enums/rfq.enums';
 import {
   RfqAcknowledgementResponseDto, RfqDocumentResponseDto, RfqListItemDto, RfqPermissionsDto, RfqResponseDto,
   RfqRevisionRefDto, RfqVendorEntryDto, RfqVendorResponseDetailDto,
@@ -66,6 +66,7 @@ export function toVendorEntry(v: RfqVendor): RfqVendorEntryDto {
     emailError: v.emailError ?? null,
     acknowledgedAt: v.acknowledgedAt ?? null,
     respondedAt: v.respondedAt ?? null,
+    quotationReference: v.quotationReference ?? null,
     quotedCurrency: v.quotedCurrency ?? null,
     ...vendorTotals(v),
   };
@@ -173,6 +174,7 @@ export function toListItem(
     sealedBid: !!r.sealedBid,
     ndaScope: r.ndaScope ?? null,
     pricesRequested: !(r.ndaScope && PRICE_FREE_TYPES.includes(r.ndaScope)),
+    bidParts: bidTypesFor(r.ndaScope),
     materialSource: r.materialSource ?? RfqItemSource.MATERIAL_REQUISITION,
     requisitions: (r.requisitions ?? []).slice().sort((a, b) => a.sequence - b.sequence).map((q) => ({
       requisitionId: q.requisitionId, mrNumber: q.mrNumber, shortDescription: shortDescriptions.get(q.requisitionId) ?? null,

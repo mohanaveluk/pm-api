@@ -143,9 +143,15 @@ describe('Bid records', () => {
 describe('Vendor confidentiality', () => {
   it('a vendor payload never carries the Sealed Bid flag or the RFQ Type — only whether prices are requested', () => {
     const masked = RfqService.maskedForVendor({ sealedBid: true, ndaScope: RfqNdaScope.TECHNICAL, pricesRequested: false, rfqNumber: 'X' });
-    expect(masked).toEqual({ sealedBid: null, ndaScope: null, pricesRequested: false, rfqNumber: 'X' });
+    expect(masked).toEqual({ sealedBid: null, ndaScope: null, pricesRequested: false, rfqNumber: 'X', bidParts: [] });
     expect(RfqService.maskedForVendor({ sealedBid: true, ndaScope: RfqNdaScope.TECHNICAL_AND_COMMERCIAL, pricesRequested: true }).pricesRequested).toBe(true);
     expect(JSON.stringify(RfqService.maskedForVendor({ sealedBid: true, ndaScope: RfqNdaScope.COMMERCIAL, pricesRequested: true }))).not.toMatch(/COMMERCIAL|true,"ndaScope"/);
+    expect(JSON.stringify(RfqService.maskedForVendor({ sealedBid: true, ndaScope: RfqNdaScope.BUDGETARY, pricesRequested: true }))).not.toMatch(/BUDGETARY/);
+  });
+
+  it('a two-part RFQ tells the vendor its Technical and Commercial Bid — still no RFQ Type or sealed flag', () => {
+    const masked = RfqService.maskedForVendor({ sealedBid: true, ndaScope: RfqNdaScope.TECHNICAL_AND_COMMERCIAL, pricesRequested: true });
+    expect(masked).toEqual({ sealedBid: null, ndaScope: null, pricesRequested: true, bidParts: ['TECHNICAL', 'COMMERCIAL'] });
   });
 
   it('the quotation lock message does not reveal a bid opening', () => {

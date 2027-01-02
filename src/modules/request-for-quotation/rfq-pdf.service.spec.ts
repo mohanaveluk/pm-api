@@ -31,6 +31,19 @@ describe('RfqPdfService', () => {
     expect(service.fileName(rfq)).toBe('RFQ-0007-Rev2-Full-RFQ.pdf');
     expect(service.fileName(rfq, 'Gulf Steel', 'quotation')).toBe('RFQ-0007-Rev2-Vendor-Quotation-Gulf-Steel.pdf');
     expect(service.bidFileName(rfq, 'Gulf Steel', RfqBidType.TECHNICAL)).toBe('RFQ-0007-Rev2-Technical-Bid-Gulf-Steel.pdf');
+    expect(service.fileName(rfq, null, 'full', RfqBidType.COMMERCIAL)).toBe('RFQ-0007-Rev2-Full-RFQ-Commercial-Bid.pdf');
+  });
+
+  it("one bid of a two-part RFQ (the vendor's Technical / Commercial Bid PDF): Technical has no prices, Commercial no technical offer", () => {
+    const vendorRfq = { ...rfq, ndaScope: null, sealedBid: null, permissions: { viewer: 'VENDOR' } } as unknown as RfqResponseDto;
+    const technical = JSON.stringify(service.definition(vendorRfq, 'Demo Co', { part: RfqBidType.TECHNICAL }).content);
+    expect(technical).toContain('TECHNICAL BID');
+    expect(technical).toContain('Schedule of Items (Unpriced)');
+    expect(technical).not.toContain('Quoted Currency');
+    const commercial = JSON.stringify(service.definition(vendorRfq, 'Demo Co', { part: RfqBidType.COMMERCIAL }).content);
+    expect(commercial).toContain('COMMERCIAL BID');
+    expect(commercial).toContain('Quoted Currency');
+    expect(RfqPdfService.scopeOf({ type: RfqBidType.COMMERCIAL })).toEqual({ prices: true, technical: false, commercial: true });
   });
 
   /** All text of a document definition, flattened. */

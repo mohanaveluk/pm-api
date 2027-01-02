@@ -42,7 +42,7 @@ import {
   RFQ_DEFAULT_INSTRUCTIONS, RFQ_DEFAULT_SUBJECT, RFQ_READER_ROLES, RFQ_RELEASED_STATUSES, RFQ_STATUS_TRANSITIONS,
   AVAILABLE_ITEM_SOURCES, PURCHASE_ORDER_SOURCE_MESSAGE, BUYER_COMMERCIAL_TERM_COLUMNS, BUYER_COMMERCIAL_TERMS_MESSAGE, RfqNdaScope as RfqTypeOfBid,
   RFQ_NUMBER_PATTERN, RFQ_RESERVING_STATUSES, RfqDeviationCategory, RfqDocumentSection, RfqEmailStatus, RfqItemSource, RfqStatus, RfqVendorStatus,
-  PRICE_FREE_TYPES, RfqNdaScope, SEALED_BID_TYPES, SEALED_BID_TYPE_MESSAGE,
+  PRICE_FREE_TYPES, RfqNdaScope, SEALED_BID_TYPES, SEALED_BID_TYPE_MESSAGE, RfqBidType, bidTypesFor,
 } from './enums/rfq.enums';
 import {
   CreateRfqDto, ExtendRfqBidClosingDto, RfqChecklistTemplateItemDto, RfqComplianceDto, RfqDocumentDto, RfqItemDto, RfqMaterialOptionsQueryDto, RfqQueryDto, RfqRequisitionContentQueryDto,
@@ -611,8 +611,12 @@ export class RfqService implements OnModuleInit {
    * What a vendor account receives: never the Sealed Bid flag or the RFQ Type
    * (pricesRequested tells its screen whether to ask for prices).
    */
-  static maskedForVendor<T extends { sealedBid: boolean | null; ndaScope: RfqNdaScope | null; pricesRequested: boolean }>(dto: T): T {
-    return { ...dto, sealedBid: null, ndaScope: null, pricesRequested: RfqService.pricesRequested(dto.ndaScope) };
+  static maskedForVendor<T extends { sealedBid: boolean | null; ndaScope: RfqNdaScope | null; pricesRequested: boolean; bidParts?: RfqBidType[] }>(dto: T): T {
+    // A two-part RFQ is split into its Technical and Commercial Bid on the vendor's screen, so those two parts are
+    // sent; a one-part RFQ sends none (naming its one part would be its RFQ Type). Never the sealed flag.
+    const parts = bidTypesFor(dto.ndaScope);
+    const twoPart = parts.includes(RfqBidType.TECHNICAL) && parts.includes(RfqBidType.COMMERCIAL);
+    return { ...dto, sealedBid: null, ndaScope: null, pricesRequested: RfqService.pricesRequested(dto.ndaScope), bidParts: twoPart ? parts : [] };
   }
 
   /** A bid opening session has opened this revision's bids: no quotation can be submitted or changed any more. */
@@ -690,10 +694,18 @@ export class RfqService implements OnModuleInit {
    */
   async pdf(
     organizationId: string, id: string, actor: RfqActor,
-    options: { rfqVendorId?: string | null; withResponse?: boolean; content?: RfqPdfContent } = {},
+    options: { rfqVendorId?: string | null; withResponse?: boolean; content?: RfqPdfContent; part?: RfqBidType | null } = {},
   ): Promise<{ fileName: string; buffer: Buffer; rfq: RfqResponseDto }> {
     const full = await this.findOne(organizationId, id, actor);
     if (full.status === RfqStatus.DRAFT) throw new ConflictException('A draft RFQ cannot be downloaded — issue it first.');
+    // One bid's PDF exists only on a two-part RFQ (the ndaScope is read here, before any vendor masking of the reply).
+    const part = options.part ?? null;
+    if (part) {
+      const parts = bidTypesFor((await this.rfqRepo.findOne({ where: { id, organizationId }, select: { id: true, ndaScope: true } }))?.ndaScope ?? null);
+      if (!(parts.includes(RfqBidType.TECHNICAL) && parts.includes(RfqBidType.COMMERCIAL))) {
+        throw new BadRequestException('This RFQ has no separate Technical and Commercial Bid — download the whole quotation.');
+      }
+    }
     const forVendor = full.permissions?.viewer !== 'VENDOR' && options.rfqVendorId ? options.rfqVendorId : null;
     let rfq = full;
     let vendorName: string | null = null;
@@ -711,9 +723,9 @@ export class RfqService implements OnModuleInit {
       where: { id: organizationId }, select: { id: true, organizationName: true },
     });
     const content: RfqPdfContent = options.content === 'quotation' ? 'quotation' : 'full';
-    const buffer = await this.pdfService.render(rfq, org?.organizationName ?? null, { vendorCopy: !!forVendor, content });
+    const buffer = await this.pdfService.render(rfq, org?.organizationName ?? null, { vendorCopy: !!forVendor, content, ...(part ? { part } : {}) });
     this.logger.log(`RFQ ${rfq.rfqNumber} Rev ${rfq.revisionNo} downloaded as PDF by ${actor.email}${vendorName ? ` (copy for ${vendorName})` : ''}`, RfqService.name);
-    return { fileName: this.pdfService.fileName(rfq, vendorName, content), buffer, rfq };
+    return { fileName: this.pdfService.fileName(rfq, vendorName, content, part), buffer, rfq };
   }
 
   // ── Buyer: create / update ───────────────────────────────────────
